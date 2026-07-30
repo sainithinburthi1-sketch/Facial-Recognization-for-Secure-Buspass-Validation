@@ -1,4 +1,4 @@
-# 🚌 Real-Time Face Recognition System for Secure Bus Pass Validation
+# 🚌 Face Recognition System for Secure Bus Pass Validation
 
 A secure, real-time facial recognition bus pass validation system built with **Flask**, **OpenCV (Local Binary Patterns Histograms - LBPH)**, **SQLite**, and **Browser-Based Webcam Capture**.
 
