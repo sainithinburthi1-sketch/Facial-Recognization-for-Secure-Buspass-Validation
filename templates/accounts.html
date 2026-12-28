@@ -1,0 +1,11 @@
+<section class="glass-card panel table-panel" id="accessPanel">
+<h2>Account access</h2>
+<p class="muted">Save the pass first. Choose Access in its row to issue or reset a passenger password. Verify identity before sharing credentials privately.</p>
+<form id="accountForm" class="stack">
+<label>Portal<select class="form-control" id="kind"><option value="passenger">Passenger</option><option value="conductor">Conductor</option></select></label>
+<label><span id="accountLabel">Pass ID</span><input class="form-control" id="accountId" required maxlength="64" autocomplete="off"></label>
+<label hidden id="routeLabel">Assigned route<select class="form-control" id="accountRoute">{% for route in routes %}<option>{{ route }}</option>{% endfor %}</select></label>
+<label>New password · at least 12 characters<input class="form-control" id="newPassword" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+<button class="btn-primary" id="issue">Set passenger password</button>
+<p role="status" id="accountResult"></p>
+</form></section>

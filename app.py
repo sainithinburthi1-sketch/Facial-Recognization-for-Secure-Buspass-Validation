@@ -363,6 +363,11 @@ def create_app(test_config=None):
             result=conn.execute('UPDATE users SET active=0 WHERE username=?',(username.lower(),))
         click.echo('Account disabled.' if result.rowcount else 'No matching account.')
 
+    import portals
+    if public:
+        portals.mount(app, create_app)
+    else:
+        portals.register(app, staff, csrf_token, USERNAME_PATTERN, PASS_ID_PATTERN, DUMMY_HASH)
     return app
 
 

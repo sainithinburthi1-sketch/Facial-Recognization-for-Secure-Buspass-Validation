@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My bus pass</title><link rel="stylesheet" href="{{ url_for('static',filename='css/style.css') }}"></head>
+<body class="login-page"><main class="glass-card login-card">
+<div class="header-brand"><div class="brand-icon">🚌</div><div class="brand-title"><h1>My bus pass</h1><p>Passenger portal</p></div></div>
+{% if rider %}
+<div><span class="route-selector">{{ status }}</span><h2>{{ rider.name }}</h2>
+<strong>{{ rider.pass_id }}</strong> · {{ rider.pass_type }}</div>
+<dl class="details">
+<dt>Route</dt><dd>{{ rider.route }}</dd>
+<dt>Expires</dt><dd>{{ rider.expiry_date }}</dd>
+<dt>Balance</dt><dd>₹{{ '%.2f'|format(rider.balance_paise/100) }}</dd>
+<dt>Prepaid rides</dt><dd>{{ rider.rides_left }}</dd>
+<dt>Face verification</dt><dd>{{ 'Enrolled' if rider.enrolled else 'Not enrolled' }}</dd>
+</dl>
+<p class="muted">Contact the administrator for renewals or to remove your face template. Carry your physical proof for verification.</p>
+<form method="post" action="{{ url_for('passenger_logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn-secondary">Sign out</button></form>
+<h2>Recent rides</h2>
+{% for ride in rides %}<div><strong>{{ ride.route }} · ₹{{ '%.2f'|format(ride.fare_paise/100) }}</strong><p class="muted">{{ ride.when }} IST</p></div>
+{% else %}<p class="muted">No completed rides yet.</p>{% endfor %}
+{% else %}
+{% if error %}<p role="alert" class="notice error">{{ error }}</p>{% endif %}
+<form class="stack" method="post" action="{{ url_for('passenger') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Pass ID<input class="form-control" name="pass_id" maxlength="32" autocomplete="username" required></label>
+<label>Password<input class="form-control" name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+<button class="btn-primary">View my pass</button></form>
+<p class="muted">Ask your administrator to activate your pass ID and set your password.</p>
+<a class="btn-secondary" href="{{ url_for('login') }}">Staff sign in</a>
+{% endif %}</main></body></html>

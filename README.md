@@ -1,5 +1,21 @@
 # Secure Bus Pass Validator
 
+## Registered portals
+
+The public demo stays isolated. For the hosted service keep the existing demo settings and set these two private Render environment values, then redeploy.
+
+- `BUSPASS_PORTAL_DATABASE_URL` holds the Neon PostgreSQL connection string including `sslmode=require`. Use a dedicated empty database. Never commit the connection string.
+- `BUSPASS_ADMIN_PASSWORD` is a unique initial password of 12–256 characters. Sign in as `admin` and remove this environment value after setup. It only creates the first administrator in an empty staff database. Keep the existing random `BUSPASS_SECRET_KEY` stable and backed up securely. Separate session and template keys are derived from it. Losing it makes stored templates unusable.
+
+The registered service initializes tables on startup. Set up a recovery plan and test restoring encrypted backups before collecting real passenger data. Verify the upstream model licenses and calibrate on private, consented samples before operational use.
+
+1. At `/portal/login`, the administrator selects **New passholder**, enters a unique ID, name, type, route, expiry, balance or rides and status, then saves. **Edit** renews or suspends a pass. **Access** issues or resets the passenger password. Provide credentials privately.
+2. For optional enrollment, select **Enroll**, obtain explicit consent, start the camera, capture three samples and save. The server processes the frames in memory and stores the encrypted template. **Revoke template** removes it. Verified OpenCV models download at startup. If unavailable, staff can still check physical proof.
+3. Under **Account access**, choose **Conductor** and assign a username, route and password. Conductors use the same staff sign-in and receive a restricted dashboard. Check the pass ID, obtain consent and compare with the webcam. Inspect physical proof before confirming a ride. Comparison alone never deducts a fare. The experimental cosine threshold defaults to 0.50 and can be set with `BUSPASS_PORTAL_THRESHOLD`. A photo may match.
+4. At `/portal/passenger`, sign in with pass ID and password for the digital pass, balance, remaining rides, expiry, enrollment status and last 50 completed rides. Resetting the password signs out previous sessions.
+
+Standalone private deployments use `/login` and `/passenger` without the hosted prefix.
+
 [Local webcam and spoof trials, plus PostgreSQL migration instructions](LOCAL_TESTS.md)
 
 **Live portfolio demo:** [secure-buspass-demo.onrender.com](https://secure-buspass-demo.onrender.com/) — click Start demo to explore fictional passes and simulated fares.

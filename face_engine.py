@@ -23,6 +23,7 @@ class FaceEngine:
             return
         from cryptography.fernet import Fernet
         import cv2
+        cv2.setNumThreads(1)
         import numpy as np
         if not -1<float(threshold)<1:
             raise ValueError('Face threshold must be a calibrated cosine threshold in (-1,1).')

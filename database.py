@@ -66,6 +66,10 @@ def init_db(path):
                 CHECK(status IN ('ACTIVE','SUSPENDED','EXPIRED')),
             updated_at INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS passenger_accounts (
+            holder_id INTEGER PRIMARY KEY REFERENCES passholders(id) ON DELETE CASCADE,
+            password_hash TEXT NOT NULL, session_key TEXT UNIQUE NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS biometrics (
             holder_id INTEGER PRIMARY KEY REFERENCES passholders(id) ON DELETE CASCADE,
             template BLOB NOT NULL, model_id TEXT NOT NULL, consent_at INTEGER NOT NULL

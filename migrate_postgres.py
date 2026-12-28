@@ -8,6 +8,7 @@ import database as db
 TABLES = {
     'users':'id username password_hash role route active',
     'passholders':'id pass_id name pass_type route expiry_date balance_paise rides_left status updated_at version',
+    'passenger_accounts':'holder_id password_hash session_key',
     'biometrics':'holder_id template model_id consent_at',
     'validation_logs':'id transaction_id request_id operator_id timestamp pass_id route status fare_paise message balance_after rides_after',
     'audit_logs':'id operator_id timestamp action pass_id',
@@ -28,6 +29,9 @@ def migrate(source, target):
         if any(dst.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone() for table in TABLES):
             raise ValueError('Destination must be empty.')
         for table,fields in TABLES.items():
+            if table=='passenger_accounts' and not src.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='passenger_accounts'").fetchone():
+                continue
             columns=fields.split()
             sql='SELECT '+','.join(columns)+' FROM '+table
             with dst.raw.cursor().copy('COPY '+table+' ('+','.join(columns)+') FROM STDIN') as copy:

@@ -171,3 +171,46 @@ def test_empty_stats_and_log_isolation(app):
     create_holder(a,h);validate(a,h)
     c,h2=login(app,'driver')
     assert c.get('/api/logs').json['data']==[]
+
+
+def test_three_portals(app):
+    import numpy as np
+    from cryptography.fernet import Fernet
+    admin,ah=login(app)
+    create_holder(admin,ah)
+    create_holder(admin,ah,pass_id='TEST-102',name='Private second passenger')
+    account=dict(identifier='TEST-101',password='test-password-long',kind='passenger')
+    assert admin.post('/api/accounts',headers=ah,json=account).json['success']
+    assert admin.post('/api/accounts',headers=ah,json=account|dict(
+        kind='conductor',identifier='conductor',route='Route 101')).status_code==201
+    driver,dh=login(app,'conductor')
+    assert driver.post('/api/accounts',headers=dh,json=account).status_code==403
+    engine=app.extensions['face_engine']
+    engine.available=True
+    engine.model_id='test'
+    engine.cipher=Fernet(Fernet.generate_key())
+    engine.np=np
+    engine.threshold=.50
+    engine.embedding=lambda image:np.eye(128,dtype=np.float32)[int(image)]
+    samples=dict(pass_id='TEST-101',consent=True,frames=['0']*3)
+    assert driver.post('/api/enroll_face',headers=dh,json=samples).status_code==403
+    assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==200
+    for image,expected in [('0',True),('1',False)]:
+        result=driver.post('/api/face/compare',headers=dh,json=dict(
+            pass_id='TEST-101',consent=True,image=image))
+        assert result.json['comparison']['match'] is expected
+    assert db.holder(app.config['DATABASE'],'TEST-101')['balance_paise']==1000
+    validate(driver,dh)
+    validate(driver,dh,'TEST-102')
+    rider=app.test_client()
+    rider.get('/passenger')
+    with rider.session_transaction() as s: csrf=s['csrf']
+    credentials=dict(csrf=csrf,pass_id='TEST-101',password=account['password'])
+    assert rider.post('/passenger',data=credentials|dict(password='wrong')).status_code==401
+    assert rider.post('/passenger',data=credentials).status_code==302
+    page=rider.get('/passenger?pass_id=TEST-102').get_data(as_text=True)
+    assert 'Test rider' in page and 'Private second' not in page and 'Enrolled' in page
+    assert '7.50' in page and page.count('2.50')==1
+    assert rider.get('/api/passholders').status_code==401
+    assert admin.post('/api/accounts',headers=ah,json=account).status_code==200
+    assert 'Test rider' not in rider.get('/passenger').get_data(as_text=True)
