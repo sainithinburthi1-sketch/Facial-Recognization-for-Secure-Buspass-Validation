@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import uuid
+import os
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -11,10 +12,25 @@ from app import create_app
 
 @pytest.fixture
 def app(tmp_path):
-    app=create_app({'TESTING':True,'SECRET_KEY':'test-secret-'*4,'DATABASE':str(tmp_path/'test.sqlite3'),'SESSION_COOKIE_SECURE':False,'FACE_DETECTOR':None,'FACE_RECOGNIZER':None,'FACE_KEY':None,'FACE_THRESHOLD':None})
+    url=os.getenv('BUSPASS_TEST_POSTGRES')
+    if url:
+        from postgres import connect
+        schema='test_'+uuid.uuid4().hex
+        with connect(url) as conn:
+            conn.execute('CREATE SCHEMA '+schema)
+        from urllib.parse import quote
+        path=url+('&' if '?' in url else '?')+'options='+quote('-csearch_path='+schema)
+    else:
+        path=str(tmp_path/'test.sqlite3')
+    app=create_app({'TESTING':True,'SECRET_KEY':'test-secret-'*4,'DATABASE':path,'SESSION_COOKIE_SECURE':False,'FACE_DETECTOR':None,'FACE_RECOGNIZER':None,'FACE_KEY':None,'FACE_THRESHOLD':None})
     for name,role,route in [('admin','admin','Route 101'),('driver','driver','Route 101'),('other','driver','City Express')]:
         db.create_user(app.config['DATABASE'],name,generate_password_hash('test-password-long'),role,route)
-    return app
+    try:
+        yield app
+    finally:
+        if url:
+            with connect(url) as conn:
+                conn.execute('DROP SCHEMA '+schema+' CASCADE')
 
 
 def login(app,name='admin'):

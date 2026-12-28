@@ -46,6 +46,8 @@ def create_app(test_config=None):
     if not 1<=app.config['FARE_PAISE']<=100_000:
         raise RuntimeError('BUSPASS_FARE_PAISE must be between 1 and 100000.')
     public=app.config['PUBLIC_DEMO']
+    if app.config['DEMO_MODE'] and db.is_postgres(app.config['DATABASE']):
+        raise RuntimeError('Public demo and local demo require isolated SQLite databases.')
     if public and (not app.config['DEMO_MODE'] or Path(app.config['DATABASE']).name!='demo.sqlite3'
                    or any(app.config[k] is not None for k in ('FACE_DETECTOR','FACE_RECOGNIZER','FACE_KEY','FACE_THRESHOLD'))):
         raise RuntimeError('Public demo requires demo mode, demo.sqlite3 and no face configuration.')

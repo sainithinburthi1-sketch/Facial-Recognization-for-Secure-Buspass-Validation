@@ -17,8 +17,17 @@ def today():
     return datetime.now(TZ).date()
 
 
+def is_postgres(path):
+    return str(path).startswith(('postgresql://', 'postgres://'))
+
+
 @contextmanager
 def connection(path, write=False):
+    if is_postgres(path):
+        from postgres import Postgres, connect
+        with connect(path) as raw:
+            yield Postgres(raw)
+        return
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=15, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -39,7 +48,10 @@ def connection(path, write=False):
 
 def init_db(path):
     with connection(path) as conn:
-        conn.execute('PRAGMA journal_mode=WAL')
+        if is_postgres(path):
+            conn.execute('SELECT pg_advisory_xact_lock(74001)')
+        else:
+            conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript('''
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
@@ -81,6 +93,8 @@ def init_db(path):
 def rate_allowed(path, bucket, limit, window):
     now = int(time.time())
     with connection(path, True) as conn:
+        if is_postgres(path):
+            conn.execute('SELECT pg_advisory_xact_lock(74002,hashtext(?))',(bucket,))
         row = conn.execute('SELECT * FROM rate_limits WHERE bucket=?', (bucket,)).fetchone()
         if not row or row['window_start'] + window <= now:
             conn.execute('INSERT INTO rate_limits VALUES (?,?,1) ON CONFLICT(bucket) DO UPDATE SET window_start=excluded.window_start,count=1', (bucket, now))
@@ -128,7 +142,7 @@ def save_holder(path, values, actor, id=None):
             pass_id=values['pass_id']
             _audit(conn,actor,'CREATE_PASS',pass_id)
         else:
-            old=conn.execute('SELECT * FROM passholders WHERE id=?',(id,)).fetchone()
+            old=conn.execute('SELECT * FROM passholders WHERE id=?' + (' FOR UPDATE' if is_postgres(path) else ''),(id,)).fetchone()
             if not old:
                 return None
             pass_id=old['pass_id']
@@ -141,7 +155,7 @@ def save_holder(path, values, actor, id=None):
 
 def delete_holder(path,id,actor):
     with connection(path,True) as conn:
-        row=conn.execute('SELECT pass_id FROM passholders WHERE id=?',(id,)).fetchone()
+        row=conn.execute('SELECT pass_id FROM passholders WHERE id=?' + (' FOR UPDATE' if is_postgres(path) else ''),(id,)).fetchone()
         if not row:
             return False
         _audit(conn,actor,'DELETE_PASS_AND_TEMPLATE',row['pass_id'])
@@ -151,7 +165,7 @@ def delete_holder(path,id,actor):
 
 def save_template(path,pass_id,template,model_id,actor):
     with connection(path,True) as conn:
-        row=conn.execute('SELECT id FROM passholders WHERE pass_id=?',(pass_id,)).fetchone()
+        row=conn.execute('SELECT id FROM passholders WHERE pass_id=?' + (' FOR UPDATE' if is_postgres(path) else ''),(pass_id,)).fetchone()
         if not row:
             return False
         conn.execute('INSERT INTO biometrics VALUES(?,?,?,?) ON CONFLICT(holder_id) DO UPDATE SET template=excluded.template,model_id=excluded.model_id,consent_at=excluded.consent_at', (row['id'],template,model_id,int(time.time())))
@@ -188,13 +202,15 @@ def eligibility(p,route):
 def validate_ride(path,pass_id,operator,request_id,fare_paise=250, cooldown=30):
     """Serialize eligibility, duplicate detection, debit and receipt recording."""
     with connection(path,True) as conn:
+        if is_postgres(path):
+            conn.execute('SELECT pg_advisory_xact_lock(74002,hashtext(?))',(str(operator["id"])+":"+request_id,))
         previous=conn.execute('SELECT * FROM validation_logs WHERE operator_id=? AND request_id=?',(operator['id'],request_id)).fetchone()
         if previous:
             if previous['pass_id']!=pass_id or previous['route']!=operator['route']:
                 raise ValueError('Request ID already used for another validation.')
             return {**dict(previous),'replayed':True}
+        p=conn.execute('SELECT * FROM passholders WHERE pass_id=?' + (' FOR UPDATE' if is_postgres(path) else ''),(pass_id,)).fetchone()
         now=int(time.time())
-        p=conn.execute('SELECT * FROM passholders WHERE pass_id=?',(pass_id,)).fetchone()
         status,message=eligibility(p,operator['route'])
         charged=0
         can_view=p and p['route'] in ('All Routes',operator['route'])
@@ -239,5 +255,5 @@ def stats(path,operator):
         args=[start]
         if operator['role']!='admin':
             where+=' AND operator_id=?'; args.append(operator['id'])
-        row=conn.execute(f"SELECT COUNT(*) AS total, SUM(status='VALID') AS valid, SUM(status='DUPLICATE_TAP') AS duplicate, SUM(fare_paise) AS revenue FROM validation_logs WHERE {where}",args).fetchone()
+        row=conn.execute(f"SELECT COUNT(*) AS total, SUM(CASE WHEN status='VALID' THEN 1 ELSE 0 END) AS valid, SUM(CASE WHEN status='DUPLICATE_TAP' THEN 1 ELSE 0 END) AS duplicate, SUM(fare_paise) AS revenue FROM validation_logs WHERE {where}",args).fetchone()
         return dict(total=row['total'],valid=row['valid'] or 0,duplicate=row['duplicate'] or 0,revenue_paise=row['revenue'] or 0)
