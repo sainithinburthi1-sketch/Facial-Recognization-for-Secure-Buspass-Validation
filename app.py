@@ -1,4 +1,5 @@
 """Flask application factory. All operational routes require authenticated staff."""
+import hashlib
 import hmac
 import os
 import re
@@ -15,7 +16,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import database as db
-from face_engine import FaceEngine, FaceError
+from face_engine import FaceEngine, FaceError, MotionChecks
 from demo_data import DEMO_IDS
 from public_demo import PublicSandbox
 
@@ -35,6 +36,7 @@ def create_app(test_config=None):
         MAX_CONTENT_LENGTH=11*1024*1024, FARE_PAISE=int(os.getenv('BUSPASS_FARE_PAISE','250')),
         COOLDOWN=30, TESTING=False,
         FACE_DETECTOR=os.getenv('BUSPASS_FACE_DETECTOR'), FACE_RECOGNIZER=os.getenv('BUSPASS_FACE_RECOGNIZER'),
+        FACE_PRESENTATION=os.getenv('BUSPASS_FACE_PRESENTATION'),
         FACE_KEY=os.getenv('BUSPASS_FACE_KEY'), FACE_THRESHOLD=os.getenv('BUSPASS_FACE_THRESHOLD'),
         DEMO_MODE=os.getenv('BUSPASS_DEMO_MODE')=='1',
         PUBLIC_DEMO=os.getenv('BUSPASS_PUBLIC_DEMO')=='1',
@@ -49,12 +51,17 @@ def create_app(test_config=None):
     if app.config['DEMO_MODE'] and db.is_postgres(app.config['DATABASE']):
         raise RuntimeError('Public demo and local demo require isolated SQLite databases.')
     if public and (not app.config['DEMO_MODE'] or Path(app.config['DATABASE']).name!='demo.sqlite3'
-                   or any(app.config[k] is not None for k in ('FACE_DETECTOR','FACE_RECOGNIZER','FACE_KEY','FACE_THRESHOLD'))):
+                   or any(app.config[k] is not None for k in ('FACE_DETECTOR','FACE_RECOGNIZER','FACE_KEY','FACE_THRESHOLD','FACE_PRESENTATION'))):
         raise RuntimeError('Public demo requires demo mode, demo.sqlite3 and no face configuration.')
     db.init_db(app.config['DATABASE'])
     sandbox=PublicSandbox(Path(app.config['DATABASE']).parent/'sandboxes') if public else None
-    engine=FaceEngine(app.config['FACE_DETECTOR'],app.config['FACE_RECOGNIZER'],app.config['FACE_KEY'],app.config['FACE_THRESHOLD'])
+    engine=FaceEngine(app.config['FACE_DETECTOR'],app.config['FACE_RECOGNIZER'],app.config['FACE_KEY'],app.config['FACE_THRESHOLD'],app.config['FACE_PRESENTATION'])
     app.extensions['face_engine']=engine
+    motion = app.extensions['motion_checks'] = MotionChecks()
+
+    def motion_binding(identifier, encrypted):
+        return (g.user['id'], g.user['route'], identifier, hashlib.sha256(encrypted).digest())
+
     path=lambda: g.demo_path if public and getattr(g,'demo_path',None) else app.config['DATABASE']
 
     def fail(message,status=400):
@@ -104,8 +111,12 @@ def create_app(test_config=None):
         if request.method in ('POST','PUT','PATCH','DELETE') and not valid_csrf():
             return fail('Invalid CSRF token. Reload the page.',403)
         if request.path.startswith('/api/') and g.user:
-            limit=25 if request.path in ('/api/face/compare','/api/enroll_face') else 180
-            bucket=f"api:{g.user['id']}:{'face' if limit==25 else 'general'}"
+            group, limit = {
+                '/api/face/compare': ('capture', 80),
+                '/api/face/start': ('motion', 12),
+                '/api/enroll_face': ('enroll', 25),
+            }.get(request.path, ('general', 180))
+            bucket = f"api:{g.user['id']}:{group}"
             if not db.rate_allowed(path(),bucket,limit,60):
                 return fail('Too many requests; wait and retry.',429)
 
@@ -220,7 +231,7 @@ def create_app(test_config=None):
     @app.get('/')
     @staff()
     def index():
-        return render_template('index.html', user=g.user, csrf=csrf_token(),routes=db.ROUTES, pass_types=db.PASS_TYPES,statuses=db.STATUSES,face_available=engine.available,demo=app.config['DEMO_MODE'],public_demo=public,fare_paise=app.config['FARE_PAISE'])
+        return render_template('index.html', user=g.user, csrf=csrf_token(),routes=db.ROUTES, pass_types=db.PASS_TYPES,statuses=db.STATUSES,face_available=engine.available,presentation=engine.presentation is not None,demo=app.config['DEMO_MODE'],public_demo=public,fare_paise=app.config['FARE_PAISE'])
 
     def pass_id(value):
         if not isinstance(value,str) or not PASS_ID_PATTERN.fullmatch(value.strip().upper()):
@@ -316,7 +327,12 @@ def create_app(test_config=None):
             req_id=str(uuid.UUID(data.get('request_id','')))
         except (ValueError,AttributeError,TypeError):
             return fail('A valid UUID request_id is required.')
-        result=db.validate_ride(path(),identifier,g.user,req_id,app.config['FARE_PAISE'],app.config['COOLDOWN'])
+        def verified(encrypted):
+            return engine.available and motion.consume(
+                csrf_token(), motion_binding(identifier, encrypted), data.get('proof'))
+
+        result=db.validate_ride(path(), identifier, g.user, req_id, app.config['FARE_PAISE'],
+                                app.config['COOLDOWN'], check_motion=verified)
         return jsonify(success=True,validation=result)
 
     @app.get('/api/stats')
@@ -351,6 +367,7 @@ def create_app(test_config=None):
     def revoke(identifier):
         return jsonify(success=True,deleted=db.revoke_template(path(),pass_id(identifier),g.user['id']))
 
+    @app.post('/api/face/start')
     @app.post('/api/face/compare')
     @staff()
     def compare():
@@ -364,8 +381,13 @@ def create_app(test_config=None):
         template=db.get_template(path(),identifier)
         if not template:
             return fail('No enrolled template; use the manual proof alternative.',404)
-        result=engine.compare(data.get('image'),template['template'],template['model_id'])
-        return jsonify(success=True,comparison=result)
+        binding = motion_binding(identifier, template['template'])
+        if request.path == '/api/face/start':
+            result = motion.start(csrf_token(), binding)
+        else:
+            result = motion.advance(csrf_token(), binding, data.get('token'), engine,
+                                    data.get('image'), template)
+        return jsonify(success=True, **result)
 
     @app.get('/api/audit')
     @staff(admin=True)

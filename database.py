@@ -213,7 +213,7 @@ def eligibility(p,route):
     return 'ELIGIBLE','Pass is eligible; inspect the passenger’s proof before confirming.'
 
 
-def validate_ride(path,pass_id,operator,request_id,fare_paise=250, cooldown=30):
+def validate_ride(path,pass_id,operator,request_id,fare_paise=250, cooldown=30, check_motion=None):
     """Serialize eligibility, duplicate detection, debit and receipt recording."""
     with connection(path,True) as conn:
         if is_postgres(path):
@@ -231,6 +231,12 @@ def validate_ride(path,pass_id,operator,request_id,fare_paise=250, cooldown=30):
         balance=p['balance_paise'] if can_view else None
         rides=p['rides_left'] if can_view else None
         if status=='ELIGIBLE':
+            # Lock the pass before inspecting its current enrollment. Replays of
+            # an existing receipt above never charge twice or consume a new grant.
+            template = conn.execute('SELECT template FROM biometrics WHERE holder_id=?',
+                                    (p['id'],)).fetchone()
+            if template and (not check_motion or not check_motion(template['template'])):
+                raise ValueError('Complete a fresh face and motion check for this enrolled pass.')
             last=conn.execute("SELECT timestamp FROM validation_logs WHERE pass_id=? AND status='VALID' ORDER BY timestamp DESC LIMIT 1",(pass_id,)).fetchone()
             if last and now-last['timestamp']<cooldown:
                 status,message='DUPLICATE_TAP','Recent successful validation; no fare deducted.'

@@ -65,3 +65,28 @@ def test_manifest_rejects_subject_and_image_leakage(tmp_path):
     with pytest.raises(ValueError,match='Identical capture'): list(read_pairs(p))
     p.write_text(header+'validation,a,b,1,person1,person1\ntest,c,d,0,person2,person3\n')
     assert len(list(read_pairs(p)))==2
+
+
+def test_presentation_screen_rejects_spoof_and_invalid_scores():
+    import cv2
+    f = engine()
+    f.cv2 = cv2
+
+    class Network:
+        def setInput(self, value):
+            assert value.shape == (1,3,128,128)
+            assert np.allclose(value[0,:,0,0],
+                               (np.array([30,20,10])-[151.2405,119.595,107.8395]) /
+                               [63.0105,56.457,55.0035])
+
+        def forward(self):
+            return np.array(self.scores)
+
+    f.presentation = Network()
+    crop = np.full((140,120,3),[10,20,30],dtype=np.uint8)
+    for scores in ([0.1,0.9],[0.5,0.5],[np.nan,0.0],[1,1],[1],[-1,2]):
+        f.presentation.scores = scores
+        with pytest.raises(FaceError):
+            f.screen(crop)
+    f.presentation.scores = [.9,.1]
+    f.screen(crop)

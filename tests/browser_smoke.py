@@ -12,7 +12,7 @@ import database as db
 
 @pytest.fixture
 def server(tmp_path):
-    def start(public=False):
+    def start(public=False, motion=False):
         config=dict(TESTING=True,SECRET_KEY='browser-test-secret-'*4,
                     DATABASE=str(tmp_path/('demo.sqlite3' if public else 'staff.sqlite3')),
                     SESSION_COOKIE_SECURE=False,DEMO_MODE=public,PUBLIC_DEMO=public,
@@ -20,6 +20,23 @@ def server(tmp_path):
         app=create_app(config)
         if not public:
             db.create_user(config['DATABASE'],'admin',generate_password_hash('test-password-long'),'admin','Route 101')
+        if motion:
+            import numpy as np
+            from cryptography.fernet import Fernet
+            engine = app.extensions['face_engine']
+            engine.available, engine.np, engine.model_id = True, np, 'browser-test'
+            engine.cipher, engine.threshold = Fernet(Fernet.generate_key()), .50
+            a, b = np.eye(128,dtype=np.float32)[:2]
+            def observe(image):
+                step, yaw, roll = map(float,image.split(','))
+                v = a + step*.005*b
+                return v/np.linalg.norm(v), (yaw,roll)
+            engine.observation = observe
+            path = config['DATABASE']
+            db.save_holder(path, dict(pass_id='TEST-101', name='Test passenger',
+                pass_type='Standard Pass', route='Route 101', expiry_date=(db.today()+timedelta(days=7)).isoformat(),
+                balance_paise=1000, rides_left=0, status='ACTIVE'), 1)
+            db.save_template(path,'TEST-101',engine.cipher.encrypt(a.tobytes()),engine.model_id,1)
         srv=make_server('127.0.0.1',0,app,threaded=True)
         thread=Thread(target=srv.serve_forever,daemon=True);thread.start()
         servers.append((srv,thread))
@@ -186,3 +203,34 @@ def test_admin_login_opens_registration(server,browser):
     page.get_by_role('button',name='Save pass').click()
     expect(page.locator('#holderRows')).to_contain_text('New fictional passenger')
     expect(page.locator('#adminMessage')).to_contain_text(page.locator('#holderRows td').first.inner_text())
+
+
+def test_staff_motion_flow(server,browser):
+    page = browser.new_page()
+    page.goto(server(motion=True))
+    page.locator('#username').fill('admin')
+    page.locator('#password').fill('test-password-long')
+    page.get_by_role('button',name='Sign in',exact=True).click()
+    check(page,'TEST-101')
+    expect(page.locator('#compareConsent')).to_be_enabled()
+    expect(page.locator('#confirmProof')).to_be_disabled()
+    page.evaluate("""() => {
+        WebcamController.prototype.startCamera = async function(){ this.stream = {getTracks:()=>[]}; return true; };
+        WebcamController.prototype.captureFrameBase64 = () => window.testFrame;
+    }""")
+    page.locator('#compareConsent').check()
+    page.locator('#startCamera').click()
+    page.locator('#compareFace').click()
+    for step in range(1,7):
+        expect(page.locator('#compareFace')).to_have_text(f'Capture pose {step} of 6')
+        prompt = page.locator('#compareResult').inner_text()
+        sign = 1 if 'left' in prompt else -1
+        yaw = sign*.22 if 'Turn' in prompt else 0
+        roll = sign*.32 if 'tilt' in prompt else 0
+        page.evaluate('frame => window.testFrame = frame', f'{step},{yaw},{roll}')
+        expect(page.locator('#confirmRide')).to_be_disabled()
+        page.wait_for_timeout(650)
+        page.locator('#compareFace').click()
+    expect(page.locator('#compareResult')).to_contain_text('Face and motion matched')
+    ride(page)
+    expect(page.locator('#validationStatus')).to_contain_text('VALID:')

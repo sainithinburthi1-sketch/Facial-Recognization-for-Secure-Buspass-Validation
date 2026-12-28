@@ -25,9 +25,33 @@ function cell(row,value) { const td=document.createElement('td');td.textContent=
 function button(parent,label,handler){const b=document.createElement('button');b.type='button';b.className='btn-secondary';b.textContent=label;b.addEventListener('click',handler);parent.append(b);return b;}
 function emptyRows(body,span,text){ const tr=document.createElement('tr');const td=cell(tr,text);td.colSpan=span;body.append(tr); }
 function renderDetails(p){ const dl=$('passDetails');dl.replaceChildren();dl.hidden=!p;if(!p)return;for(const [label,value] of [['Name',p.name],['Type',p.pass_type],['Route',p.route],['Expiry',p.expiry_date],['Balance',money(p.balance_paise)],['Prepaid rides',p.rides_left]]){const dt=document.createElement('dt');dt.textContent=label;const dd=document.createElement('dd');dd.textContent=value;dl.append(dt,dd);} }
-function controls(){ $('checkForm').querySelector('button').disabled=busy; $('confirmProof').disabled=!selected||busy;$('confirmRide').disabled=!selected||busy||!$('confirmProof').checked;
+const poseInstructions = {
+    center: 'Look straight ahead with your head upright.',
+    left: 'Turn your face slightly to your left. Keep your eyes level.',
+    right: 'Turn your face slightly to your right. Keep your eyes level.',
+    'tilt-left': 'Look forward and tilt your left ear toward your left shoulder.',
+    'tilt-right': 'Look forward and tilt your right ear toward your right shoulder.'
+};
+let motionStep = null, proof = null, motionTimer;
+function resetMotion() {
+    clearTimeout(motionTimer);
+    proof = motionStep = null;
+    if (faceAvailable) {
+        $('compareFace').textContent = 'Start motion check';
+        $('compareResult').hidden = true;
+    }
+}
+function motionMessage(text, error=false) {
+    $('compareResult').hidden = false;
+    message('compareResult', text, error);
+}
+function controls(){
+    $('checkForm').querySelector('button').disabled=busy;
+    const ready = selected && (!selected.enrolled || proof);
+    $('confirmProof').disabled=!ready||busy;
+    $('confirmRide').disabled=!ready||busy||!$('confirmProof').checked;
  if(faceAvailable){
-    const comparing = !!selected?.enrolled;
+    const comparing = !!selected?.enrolled && !proof;
     $('compareConsent').disabled = !comparing || busy;
     if (admin) $('enrollConsent').disabled = !enrollment || busy;
     const allowed = (comparing && $('compareConsent').checked) ||
@@ -36,6 +60,7 @@ function controls(){ $('checkForm').querySelector('button').disabled=busy; $('co
     $('compareFace').disabled=!selected||!selected.enrolled||!webcam.stream||!$('compareConsent').checked||busy;$('stopCamera').disabled=!webcam.stream;if(admin){$('captureSample').disabled=!enrollment||!webcam.stream||!$('enrollConsent').checked||frames.length>=3||busy;$('saveEnrollment').disabled=!enrollment||frames.length!==3||!$('enrollConsent').checked||busy; $('captureSample').textContent=`Capture sample (${frames.length}/3)`;}} }
 function stopStaffCamera() {
     if (!faceAvailable) return;
+    resetMotion();
     webcam.stopCamera();
     frames = [];
     $('compareConsent').checked = false;
@@ -48,7 +73,10 @@ function stopStaffCamera() {
     controls();
 }
 document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopStaffCamera();
+    if (document.hidden) {
+        if (proof) status('Motion check cleared. Start again.');
+        stopStaffCamera();
+    }
 });
 document.querySelectorAll('[data-demo]').forEach(button => {
     button.addEventListener('click', () => {
@@ -64,13 +92,62 @@ function clearSelection(){
 window.localFaceReset?.();selected=null;requestId=null;$('confirmProof').checked=false;renderDetails(null);if(faceAvailable){$('compareConsent').checked=false;message('compareResult','');}controls();}
 $('passId').addEventListener('input',()=>{clearSelection();status('Check the new pass ID.');});
 $('confirmProof').addEventListener('change',controls);
-$('checkForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;clearSelection();busy=true;controls();const id=$('passId').value.trim().toUpperCase();try{const r=await api('/api/check','POST',{pass_id:id});if($('passId').value.trim().toUpperCase()!==id)return;renderDetails(r.passholder);status(r.message,r.status==='ELIGIBLE'?'ready':'invalid');if(r.status==='ELIGIBLE'){selected=r.passholder;requestId=crypto.randomUUID();window.localFaceSelect?.(id);}}catch(err){status(err.message,'invalid');}finally{busy=false;controls();}});
-$('confirmRide').addEventListener('click',async()=>{if(!selected||busy||!$('confirmProof').checked)return;busy=true;controls();$('passId').disabled=true;try{const r=await api('/api/validate','POST',{pass_id:selected.pass_id,confirmed:true,request_id:requestId});const v=r.validation;status(`${v.status}: ${v.message} Receipt ${v.transaction_id.slice(0,12)}`,v.status==='VALID'?'valid':'invalid');if(v.status==='VALID'){renderDetails({...selected,balance_paise:v.balance_after,rides_left:v.rides_after});}stopStaffCamera();window.localFaceReset?.();selected=null;requestId=null;$('confirmProof').checked=false;await refresh();if(admin)await loadHolders();}catch(err){status(`${err.message} Retry uses the same request ID.`,'invalid');}finally{busy=false;$('passId').disabled=false;controls();}});
+$('checkForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;clearSelection();busy=true;controls();const id=$('passId').value.trim().toUpperCase();try{const r=await api('/api/check','POST',{pass_id:id});if($('passId').value.trim().toUpperCase()!==id)return;renderDetails(r.passholder);status(r.message,r.status==='ELIGIBLE'?'ready':'invalid');if(r.status==='ELIGIBLE'){selected=r.passholder;
+if (selected.enrolled) status(faceAvailable ? 'Enrolled pass. Complete the face and motion check before confirming.' : 'Motion check unavailable. This enrolled pass cannot be confirmed.',faceAvailable?'ready':'invalid');
+requestId=crypto.randomUUID();window.localFaceSelect?.(id);}}catch(err){status(err.message,'invalid');}finally{busy=false;controls();}});
+$('confirmRide').addEventListener('click',async()=>{if(!selected||busy||!$('confirmProof').checked)return;busy=true;controls();$('passId').disabled=true;try{const r=await api('/api/validate','POST',{pass_id:selected.pass_id,confirmed:true,request_id:requestId,proof});const v=r.validation;status(`${v.status}: ${v.message} Receipt ${v.transaction_id.slice(0,12)}`,v.status==='VALID'?'valid':'invalid');if(v.status==='VALID'){renderDetails({...selected,balance_paise:v.balance_after,rides_left:v.rides_after});}stopStaffCamera();window.localFaceReset?.();selected=null;requestId=null;$('confirmProof').checked=false;await refresh();if(admin)await loadHolders();}catch(err){status(`${err.message} Retry uses the same request ID.`,'invalid');}finally{busy=false;$('passId').disabled=false;controls();}});
 
 async function refresh(){try{const [stats,logs]=await Promise.all([api('/api/stats'),api(`/api/logs?limit=50&offset=${logOffset}`)]);const s=stats.data;$('statTotal').textContent=s.total;$('statValid').textContent=s.valid;$('statDuplicate').textContent=s.duplicate;$('statRevenue').textContent=money(s.revenue_paise);const body=$('logRows');body.replaceChildren();for(const l of logs.data){const tr=document.createElement('tr');[new Date(l.timestamp*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}),l.transaction_id.slice(0,12),l.pass_id,l.route,l.status,money(l.fare_paise),l.message].forEach(v=>cell(tr,v));body.append(tr);}if(!logs.data.length)emptyRows(body,7,'No receipts yet.');$('prevLogs').disabled=logOffset===0;$('nextLogs').disabled=logs.data.length<50;$('logPage').textContent=`Page ${Math.floor(logOffset/50)+1}`;message('refreshStatus','');}catch(err){message('refreshStatus',err.message,true);}}
 $('refresh').addEventListener('click',refresh);$('prevLogs').addEventListener('click',()=>{logOffset=Math.max(0,logOffset-50);refresh();});$('nextLogs').addEventListener('click',()=>{logOffset+=50;refresh();});
 
-if(faceAvailable){$('startCamera').addEventListener('click',async()=>{cameraPending=true;controls();try{if (!await webcam.startCamera()) return;message('cameraStatus','Camera ready. Capture only with passenger consent.');}catch(err){message('cameraStatus',`Camera unavailable: ${err.message}`,true);}finally{cameraPending=false;controls();}});$('stopCamera').addEventListener('click',stopStaffCamera);$('compareConsent').addEventListener('change',()=>{if(!$('compareConsent').checked)stopStaffCamera();controls();});$('compareFace').addEventListener('click',async()=>{if(!selected||!$('compareConsent').checked||busy)return;busy=true;controls();try{const r=await api('/api/face/compare','POST',{pass_id:selected.pass_id,consent:true,image:webcam.captureFrameBase64()});if (!$('compareConsent').checked || !webcam.stream) return;const c=r.comparison;message('compareResult',`${c.match?'Similarity above configured threshold':'Similarity below configured threshold'} (${c.similarity.toFixed(4)}). Not proof of liveness or authorization. Inspect physical proof.`,!c.match);}catch(err){message('compareResult',err.message,true);}finally{busy=false;controls();}});}
+if(faceAvailable){$('startCamera').addEventListener('click',async()=>{cameraPending=true;controls();try{if (!await webcam.startCamera()) return;message('cameraStatus','Camera ready. Capture only with passenger consent.');}catch(err){message('cameraStatus',`Camera unavailable: ${err.message}`,true);}finally{cameraPending=false;controls();}});$('stopCamera').addEventListener('click',stopStaffCamera);$('compareConsent').addEventListener('change',()=>{if(!$('compareConsent').checked)stopStaffCamera();controls();});
+    $('compareFace').addEventListener('click', async () => {
+        if (!selected?.enrolled || !$('compareConsent').checked || busy || !webcam.stream) return;
+        const stream = webcam.stream, passenger = selected;
+        busy = true;
+        controls();
+        clearTimeout(motionTimer);
+        try {
+            const body = {pass_id:passenger.pass_id, consent:true};
+            if (motionStep) {
+                body.token = motionStep.token;
+                body.image = webcam.captureFrameBase64();
+            }
+            motionMessage('Checking…');
+            const result = await api(motionStep ? '/api/face/compare' : '/api/face/start','POST',body);
+            if (webcam.stream !== stream || passenger !== selected || document.hidden) return;
+            if (result.proof) {
+                stopStaffCamera();
+                proof = result.proof;
+                $('confirmProof').checked = false;
+                const note = 'Face and motion matched. Inspect physical proof and confirm within 45 seconds.';
+                motionMessage(note);
+                status(note, 'valid');
+                motionTimer = setTimeout(() => {
+                    resetMotion();
+                    $('confirmProof').checked = false;
+                    status('Motion check expired. Start again.', 'invalid');
+                    controls();
+                }, result.expires_in*1000);
+                return;
+            }
+            motionStep = result;
+            $('compareFace').textContent = 'Capture pose ' + result.step + ' of ' + result.total;
+            motionMessage(poseInstructions[result.prompt] + ' Hold for a second, then capture.');
+            motionTimer = setTimeout(() => {
+                stopStaffCamera();
+                motionMessage('Time expired. Confirm consent and start again.', true);
+            }, 20000);
+        } catch(err) {
+            if (webcam.stream !== stream) return;
+            resetMotion();
+            motionMessage(err.message + ' Start a new motion check.', true);
+        } finally {
+            busy=false;
+            controls();
+        }
+    });
+}
 
 let holderQuery = '', holderRequest = 0;
 if (admin) {

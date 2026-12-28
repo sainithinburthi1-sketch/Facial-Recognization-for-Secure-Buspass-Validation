@@ -27,12 +27,12 @@ def mount(app, factory):
                   SESSION_COOKIE_PATH='/portal', SESSION_COOKIE_SECURE=True)
     try:
         from setup_face_models import provision
-        detector, recognizer = provision(Path(app.instance_path)/'portal-models', download=True)
-        config.update(FACE_DETECTOR=detector, FACE_RECOGNIZER=recognizer,
+        detector, recognizer, presentation = provision(Path(app.instance_path)/'portal-models', download=True)
+        config.update(FACE_PRESENTATION=presentation, FACE_DETECTOR=detector, FACE_RECOGNIZER=recognizer,
                       FACE_KEY=derive(b'portal-template-v1'),
                       FACE_THRESHOLD=os.getenv('BUSPASS_PORTAL_THRESHOLD', '0.50'))
     except Exception:
-        app.logger.warning('Model verification failed. Only manual validation is available.')
+        app.logger.warning('Model verification failed. Enrolled passes are blocked.')
     service = factory(config)
     password = os.getenv('BUSPASS_ADMIN_PASSWORD')
     if password and not db.get_user(url,username='admin'):

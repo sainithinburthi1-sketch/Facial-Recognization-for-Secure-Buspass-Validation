@@ -1,4 +1,4 @@
-"""Download exact OpenCV Zoo weights, verify integrity, and test inference.
+"""Download pinned face and anti-spoof weights, verify integrity, and test inference.
 No human images or templates are required. Review upstream licenses first.
 """
 import argparse
@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 from urllib.request import urlopen
 
+PAD_URL = ('https://storage.openvinotoolkit.org/repositories/open_model_zoo/'
+           'public/2022.1/anti-spoof-mn3/anti-spoof-mn3.onnx')
 MODELS = {
     'face_detection_yunet_2023mar.onnx': (
         'face_detection_yunet',
@@ -14,6 +16,8 @@ MODELS = {
     'face_recognition_sface_2021dec.onnx': (
         'face_recognition_sface',
         '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79'),
+    'anti-spoof-mn3.onnx': (
+        PAD_URL, 'c4c99af04603b62d7e44f6f4daeb33e0daeccc696008c0b1d62f6f5cebbb3262'),
 }
 
 def sha(path):
@@ -28,7 +32,7 @@ def provision(folder, download=False):
         if target.exists():
             if sha(target)!=digest: raise RuntimeError(f'Checksum mismatch: {name}. Do not load it.')
         elif download:
-            url=f'https://huggingface.co/opencv/opencv_zoo/resolve/main/models/{model}/{name}'
+            url=PAD_URL if model == PAD_URL else f'https://huggingface.co/opencv/opencv_zoo/resolve/main/models/{model}/{name}'
             tmp=None
             try:
                 with urlopen(url,timeout=60) as response, tempfile.NamedTemporaryFile(dir=folder,delete=False) as out:
@@ -52,7 +56,8 @@ def smoke_test(paths):
     import numpy as np
     from cryptography.fernet import Fernet
     from face_engine import FaceEngine
-    engine=FaceEngine(*paths,Fernet.generate_key(),0)
+    engine=FaceEngine(paths[0],paths[1],Fernet.generate_key(),0,paths[2])
+    engine.presentation_score(np.zeros((140,140,3),dtype=np.uint8))
     # Blank arrays are only numerical compatibility tests; not facial data or accuracy evidence.
     engine.detector.setInputSize((320,320))
     _,faces=engine.detector.detect(np.zeros((320,320,3),dtype=np.uint8))
@@ -64,6 +69,6 @@ def smoke_test(paths):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--directory',type=Path,default=Path('private_models'))
-    p.add_argument('--download',action='store_true',help='Download weights from the official OpenCV Zoo on Hugging Face.')
+    p.add_argument('--download',action='store_true',help='Download weights from the OpenCV Zoo and Open Model Zoo.')
     args=p.parse_args()
     smoke_test(provision(args.directory,args.download))

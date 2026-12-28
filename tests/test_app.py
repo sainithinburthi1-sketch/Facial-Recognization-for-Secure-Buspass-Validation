@@ -201,12 +201,58 @@ def test_three_portals(app):
     assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==400
     samples['frames']=['0','2','3']
     assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==200
-    for image,expected in [('0',True),('1',False)]:
-        result=driver.post('/api/face/compare',headers=dh,json=dict(
-            pass_id='TEST-101',consent=True,image=image))
-        assert result.json['comparison']['match'] is expected
+    now = [100.]
+    # Use the app's test clock for each time-limited prompt.
+    app.extensions['motion_checks'].clock = lambda: now[0]
+    poses = {'center':(0,0), 'left':(.22,0), 'right':(-.24,0),
+             'tilt-left':(0,.31), 'tilt-right':(0,-.32)}
+    def observe(image):
+        if image == 'other':
+            return b, (0,0)
+        v = a + float(image[-1])*.005*b
+        return v/np.linalg.norm(v), poses[image[:-1]]
+    engine.observation = observe
+    common = dict(pass_id='TEST-101', consent=True)
+    def begin():
+        return driver.post('/api/face/start',headers=dh,json=common).json
+    def capture(step,image):
+        now[0] += 1
+        return driver.post('/api/face/compare',headers=dh,json=dict(
+            **common,token=step['token'],image=image))
+    def denied(proof=None):
+        r = driver.post('/api/validate', headers=dh, json=dict(
+            pass_id='TEST-101', confirmed=True, request_id=str(uuid.uuid4()), proof=proof))
+        assert r.status_code == 400 and 'motion check' in r.json['error']
+    denied()
+    denied('forged')
+    first = begin()
+    assert capture(first,'other').status_code == 400
+    assert capture(first,'center1').status_code == 400
+    first = begin()
+    second = capture(first,'center1').json
+    assert capture(first,'center1').status_code == 400
+    assert capture(second,'center1').status_code == 400
+    first = begin()
+    second = capture(first,'center1').json
+    assert capture(second,'center2').status_code == 400
+    first = begin()
+    now[0] += 21
+    assert capture(first,'center1').status_code == 400
+    def complete():
+        step = begin()
+        for i in range(1,7):
+            assert step['step'] == i and 'proof' not in step
+            step = capture(step,step['prompt']+str(i)).json
+        return step['proof']
+    proof = complete()
+    now[0] += 46
+    denied(proof)
+    proof = complete()
     assert db.holder(app.config['DATABASE'],'TEST-101')['balance_paise']==1000
-    validate(driver,dh)
+    key = str(uuid.uuid4())
+    assert validate(driver,dh,proof=proof,request_id=key)['status'] == 'VALID'
+    assert validate(driver,dh,proof=proof,request_id=key)['replayed']
+    denied(proof)
     validate(driver,dh,'TEST-102')
     rider=app.test_client()
     rider.get('/passenger')
@@ -264,3 +310,12 @@ def test_admin_registration_login(app):
         assert session['csrf'] != token
         headers = {'X-CSRF-Token':session['csrf']}
     create_holder(c, headers)
+
+
+def test_photo_roll_does_not_count_as_head_turn():
+    from face_engine import head_pose, correct_pose
+    # Rotate all landmarks together, including the nose.
+    pose = head_pose(10,10,110,40,51,55)
+    assert correct_pose('tilt-left', *pose)
+    assert not correct_pose('left', *pose)
+    assert not correct_pose('right', *pose)

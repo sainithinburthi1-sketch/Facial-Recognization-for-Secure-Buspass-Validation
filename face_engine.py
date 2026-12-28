@@ -1,6 +1,6 @@
 """Optional consented one-to-one face comparison using OpenCV YuNet and SFace.
 
-This is NOT presentation attack detection. Never allow automatic boarding or debit
+The active motion challenge is experimental. Never allow automatic boarding or debit
 based on this result. Raw frames are processed in memory, not retained.
 """
 import base64
@@ -8,6 +8,9 @@ import binascii
 import hashlib
 import io
 import threading
+import secrets
+import time
+import math
 from pathlib import Path
 
 
@@ -16,8 +19,9 @@ class FaceError(ValueError):
 
 
 class FaceEngine:
-    def __init__(self, detector_path=None, recognizer_path=None, key=None, threshold=None):
+    def __init__(self, detector_path=None, recognizer_path=None, key=None, threshold=None, presentation_path=None):
         self.available=False
+        self.presentation=None
         self.lock=threading.Lock()
         if not (detector_path and recognizer_path and key and threshold is not None):
             return
@@ -31,9 +35,33 @@ class FaceEngine:
         self.cipher=Fernet(key.encode() if isinstance(key,str) else key)
         self.detector=cv2.FaceDetectorYN.create(str(detector_path),'',(320,320),0.9,0.3,5000)
         self.recognizer=cv2.FaceRecognizerSF.create(str(recognizer_path),'')
+        if presentation_path:
+            self.presentation = cv2.dnn.readNetFromONNX(str(presentation_path))
+            self.presentation_score(np.zeros((128,128,3), dtype=np.uint8))
+        # Presentation screening does not change the enrolled SFace vector format.
         self.model_id=hashlib.sha256(Path(detector_path).read_bytes()+Path(recognizer_path).read_bytes()).hexdigest()
         self.threshold=float(threshold)
         self.available=True
+
+    def presentation_score(self, crop):
+        """Open Model Zoo anti-spoof-mn3, original ONNX RGB preprocessing.
+        https://docs.openvino.ai/2023.3/omz_models_model_anti_spoof_mn3.html
+        Called under the engine lock during camera inference.
+        """
+        cv2, np = self.cv2, self.np
+        rgb = cv2.cvtColor(cv2.resize(crop, (128,128)), cv2.COLOR_BGR2RGB).astype(np.float32)
+        rgb -= np.array([151.2405,119.5950,107.8395], dtype=np.float32)
+        rgb /= np.array([63.0105,56.4570,55.0035], dtype=np.float32)
+        self.presentation.setInput(np.ascontiguousarray(rgb.transpose(2,0,1)[None]))
+        scores = self.presentation.forward().reshape(-1)
+        if (scores.size != 2 or not np.isfinite(scores).all() or
+                (scores < 0).any() or (scores > 1).any() or not np.isclose(scores.sum(), 1)):
+            raise FaceError('Camera screening unavailable. Please contact staff.')
+        return float(scores[0])
+
+    def screen(self, crop):
+        if self.presentation is not None and self.presentation_score(crop) <= .50:
+            raise FaceError('Could not verify a live face. Avoid screens, prints and glare.')
 
     def embedding(self, image):
         return self.observation(image)[0]
@@ -85,19 +113,14 @@ class FaceEngine:
             crop=cv2.cvtColor(frame[y:y+h,x:x+w],cv2.COLOR_BGR2GRAY)
             if not 40<=float(crop.mean())<=220 or cv2.Laplacian(crop,cv2.CV_64F).var()<40:
                 raise FaceError('Improve lighting and hold still; image quality is too low.')
+            self.screen(frame[y:y+h,x:x+w])
             aligned=self.recognizer.alignCrop(frame,faces[0])
             embedding=self.recognizer.feature(aligned).astype(np.float32).reshape(-1)
         norm=np.linalg.norm(embedding)
         if embedding.shape!=(128,) or not np.isfinite(embedding).all() or not np.isfinite(norm) or norm<=0:
             raise FaceError('Face feature extraction failed.')
-        landmarks=faces[0]
-        eye_span=abs(float(landmarks[6]-landmarks[4]))
-        if eye_span<10:
-            raise FaceError('Keep both eyes visible.')
-        relative_nose=(float(landmarks[8])-float(landmarks[4]+landmarks[6])/2)/eye_span
-        if not np.isfinite(relative_nose):
-            raise FaceError('Invalid face landmarks.')
-        return embedding/norm,relative_nose
+        pose = head_pose(*map(float, faces[0][4:10]))
+        return embedding/norm, pose
 
     def enroll(self, frames):
         if not isinstance(frames,list) or not 3<=len(frames)<=5:
@@ -141,3 +164,90 @@ class FaceEngine:
             raise FaceError('Stored template is invalid.')
         score=float(self.np.clip(ref@vector,-1,1))
         return {'similarity':round(score,4),'match':score>=self.threshold,'advisory':True,'liveness_verified':False}
+
+
+def head_pose(x1, y1, x2, y2, nose_x, nose_y):
+    """Project nose displacement onto the eye axis so rolling a photo isn't yaw."""
+    dx, dy = x2-x1, y2-y1
+    span2 = dx*dx + dy*dy
+    if dx < 10 or not math.isfinite(span2):
+        raise FaceError('Keep both eyes visible and your head upright.')
+    yaw = ((nose_x-(x1+x2)/2)*dx + (nose_y-(y1+y2)/2)*dy) / span2
+    roll = dy/dx
+    if not math.isfinite(yaw) or abs(yaw) > .75 or abs(roll) > .65:
+        raise FaceError('Move less and keep both eyes in view.')
+    return yaw, roll
+
+
+def correct_pose(prompt, yaw, roll):
+    # Camera pixels are unmirrored. Positive x is the passenger's left.
+    if prompt == 'center':
+        return abs(yaw) <= .10 and abs(roll) <= .12
+    if prompt in ('left', 'right'):
+        return abs(roll) <= .16 and (yaw if prompt == 'left' else -yaw) >= .16
+    return abs(yaw) <= .14 and (roll if prompt == 'tilt-left' else -roll) >= .24
+
+
+class MotionChecks:
+    """Short-lived, single-worker state. Restarts invalidate outstanding checks."""
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.pending = {}
+
+    def start(self, session_id, binding):
+        with self.lock:
+            now = self.clock()
+            self.pending = {k:v for k,v in self.pending.items() if v['until'] > now}
+            moves = ['left', 'right', 'tilt-left', 'tilt-right']
+            secrets.SystemRandom().shuffle(moves)
+            state = dict(binding=binding, moves=['center', *moves, 'center'], seen=set(),
+                         issued=now, until=now+20, token=secrets.token_urlsafe(24))
+            self.pending[session_id] = state
+            return self.prompt(state)
+
+    @staticmethod
+    def prompt(state):
+        return dict(token=state['token'], prompt=state['moves'][0],
+                    step=len(state['seen'])+1, total=6)
+
+    def advance(self, session_id, binding, token, engine, image, template):
+        with self.lock:
+            state = self.pending.get(session_id)
+            if (not state or not state['moves'] or not state['token'] or
+                    token != state['token'] or binding != state['binding']):
+                raise FaceError('Start a new motion check for this pass.')
+            now = self.clock()
+            # Burn each step before inference, including failed or concurrent scans.
+            state['token'] = None
+            if now >= state['until'] or now-state['issued'] < .55:
+                raise FaceError('Capture outside the time window. Restart the check.')
+        vector, pose = engine.observation(image)
+        result = engine.compare_vector(vector, template['template'], template['model_id'])
+        if not result['match']:
+            raise FaceError('Face does not match the enrolled passenger. Check physical proof.')
+        fingerprint = hashlib.sha256(vector.tobytes()).digest()
+        if fingerprint in state['seen'] or not correct_pose(state['moves'][0], *pose):
+            raise FaceError('Movement did not match. Restart and follow each prompt.')
+        with self.lock:
+            if self.pending.get(session_id) is not state or self.clock() >= state['until']:
+                raise FaceError('Check expired or replaced. Start again.')
+            state['seen'].add(fingerprint)
+            state['moves'].pop(0)
+            state['issued'] = self.clock()
+            state['token'] = secrets.token_urlsafe(24)
+            if state['moves']:
+                state['until'] = state['issued'] + 20
+                return self.prompt(state)
+            state['seen'].clear()
+            state['until'] = state['issued'] + 45
+            return dict(proof=state['token'], expires_in=45)
+
+    def consume(self, session_id, binding, proof):
+        with self.lock:
+            state = self.pending.get(session_id)
+            if (not state or state['moves'] or self.clock() >= state['until']
+                    or state['binding'] != binding or not proof or state['token'] != proof):
+                return False
+            del self.pending[session_id]
+            return True
