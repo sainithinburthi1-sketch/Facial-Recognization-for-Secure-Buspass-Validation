@@ -127,8 +127,10 @@ class FaceEngine:
             raise FaceError('Capture three to five face samples.')
         if not self.available:
             raise FaceError('Face comparison is not configured.')
-        np=self.np
-        vectors=[self.embedding(frame) for frame in frames]
+        return self.seal_vectors([self.embedding(frame) for frame in frames])
+
+    def seal_vectors(self, vectors):
+        np = self.np
         if len({v.tobytes() for v in vectors}) != len(vectors):
             raise FaceError('Repeated sample. Move slightly between captures and try again.')
         # Reject mismatched captures, as determined by the configured baseline.
@@ -190,20 +192,52 @@ def correct_pose(prompt, yaw, roll):
 
 class MotionChecks:
     """Short-lived, single-worker state. Restarts invalidate outstanding checks."""
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, *, enrollment=False):
+        self.enrollment = enrollment
         self.clock = clock
         self.lock = threading.Lock()
         self.pending = {}
 
+    def _forget(self, key):
+        state = self.pending.pop(key, None)
+        if state and self.enrollment:
+            state['timer'].cancel()
+            state['samples'].clear()
+            state.pop('sealed', None)
+
+    def _schedule_expiry(self, key, state):
+        # Also drop abandoned enrollment data when there are no further requests.
+        def expire():
+            with self.lock:
+                if self.pending.get(key) is state and state['timer'] is timer:
+                    self._forget(key)
+        if 'timer' in state:
+            state['timer'].cancel()
+        timer = threading.Timer(max(0, state['until'] - self.clock()), expire)
+        timer.daemon = True
+        state['timer'] = timer
+        timer.start()
+
+    def cancel(self, session_id, token):
+        with self.lock:
+            state = self.pending.get(session_id)
+            if state and token and state['token'] == token:
+                self._forget(session_id)
+
     def start(self, session_id, binding):
         with self.lock:
             now = self.clock()
-            self.pending = {k:v for k,v in self.pending.items() if v['until'] > now}
+            for key in list(self.pending):
+                if key == session_id or self.pending[key]['until'] <= now:
+                    self._forget(key)
             moves = ['left', 'right', 'tilt-left', 'tilt-right']
             secrets.SystemRandom().shuffle(moves)
             state = dict(binding=binding, moves=['center', *moves, 'center'], seen=set(),
                          issued=now, until=now+20, token=secrets.token_urlsafe(24))
             self.pending[session_id] = state
+            if self.enrollment:
+                state['samples'] = []
+                self._schedule_expiry(session_id, state)
             return self.prompt(state)
 
     @staticmethod
@@ -218,17 +252,36 @@ class MotionChecks:
                     token != state['token'] or binding != state['binding']):
                 raise FaceError('Start a new motion check for this pass.')
             now = self.clock()
-            # Burn each step before inference, including failed or concurrent scans.
+            # Consume the nonce before inference. A failed step cannot be retried.
             state['token'] = None
             if now >= state['until'] or now-state['issued'] < .55:
+                self._forget(session_id)
                 raise FaceError('Capture outside the time window. Restart the check.')
-        vector, pose = engine.observation(image)
-        result = engine.compare_vector(vector, template['template'], template['model_id'])
-        if not result['match']:
-            raise FaceError('Face does not match the enrolled passenger. Check physical proof.')
-        fingerprint = hashlib.sha256(vector.tobytes()).digest()
-        if fingerprint in state['seen'] or not correct_pose(state['moves'][0], *pose):
-            raise FaceError('Movement did not match. Restart and follow each prompt.')
+            samples = tuple(state.get('samples', ()))
+        try:
+            vector, pose = engine.observation(image)
+            if self.enrollment:
+                # The first pose establishes the candidate. Every subsequent
+                # pose must match all earlier ones for this one challenge.
+                vectors = [engine.np.frombuffer(engine.cipher.decrypt(item), dtype='<f4')
+                           for item in samples]
+                if any(float(previous @ vector) < engine.threshold for previous in vectors):
+                    raise FaceError('Face changed during enrollment. Start again with one person.')
+            else:
+                result = engine.compare_vector(vector, template['template'], template['model_id'])
+                if not result['match']:
+                    raise FaceError('Face does not match the enrolled passenger. Check physical proof.')
+            fingerprint = hashlib.sha256(vector.tobytes()).digest()
+            if fingerprint in state['seen'] or not correct_pose(state['moves'][0], *pose):
+                raise FaceError('Movement did not match. Restart and follow each prompt.')
+            if self.enrollment:
+                sealed = (engine.seal_vectors([*vectors, vector]) if len(state['moves']) == 1
+                          else engine.cipher.encrypt(vector.astype('<f4').tobytes()))
+        except Exception:
+            with self.lock:
+                if self.pending.get(session_id) is state:
+                    self._forget(session_id)
+            raise
         with self.lock:
             if self.pending.get(session_id) is not state or self.clock() >= state['until']:
                 raise FaceError('Check expired or replaced. Start again.')
@@ -236,11 +289,17 @@ class MotionChecks:
             state['moves'].pop(0)
             state['issued'] = self.clock()
             state['token'] = secrets.token_urlsafe(24)
+            state['until'] = state['issued'] + (20 if state['moves'] else 45)
+            if self.enrollment:
+                if state['moves']:
+                    state['samples'].append(sealed)
+                else:
+                    state['samples'].clear()
+                    state['sealed'] = sealed
+                self._schedule_expiry(session_id, state)
             if state['moves']:
-                state['until'] = state['issued'] + 20
                 return self.prompt(state)
             state['seen'].clear()
-            state['until'] = state['issued'] + 45
             return dict(proof=state['token'], expires_in=45)
 
     def consume(self, session_id, binding, proof):
@@ -249,5 +308,6 @@ class MotionChecks:
             if (not state or state['moves'] or self.clock() >= state['until']
                     or state['binding'] != binding or not proof or state['token'] != proof):
                 return False
-            del self.pending[session_id]
-            return True
+            result = state['sealed'] if self.enrollment else True
+            self._forget(session_id)
+            return result

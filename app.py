@@ -59,6 +59,8 @@ def create_app(test_config=None):
     app.extensions['face_engine']=engine
     motion = app.extensions['motion_checks'] = MotionChecks()
 
+    registration = app.extensions['registration_checks'] = MotionChecks(enrollment=True)
+
     def motion_binding(identifier, encrypted):
         return (g.user['id'], g.user['route'], identifier, hashlib.sha256(encrypted).digest())
 
@@ -114,6 +116,8 @@ def create_app(test_config=None):
             group, limit = {
                 '/api/face/compare': ('capture', 80),
                 '/api/face/start': ('motion', 12),
+                '/api/enroll_face/start': ('registration-start', 10),
+                '/api/enroll_face/capture': ('registration-capture', 70),
                 '/api/enroll_face': ('enroll', 25),
             }.get(request.path, ('general', 180))
             bucket = f"api:{g.user['id']}:{group}"
@@ -347,6 +351,14 @@ def create_app(test_config=None):
         offset=page_number('offset', 0, 0, 1_000_000)
         return jsonify(success=True,data=db.logs(path(),g.user,limit,offset))
 
+    @app.post('/api/enroll_face/cancel')
+    @staff(admin=True)
+    def cancel_enrollment():
+        registration.cancel(csrf_token(), payload().get('token'))
+        return jsonify(success=True)
+
+    @app.post('/api/enroll_face/start')
+    @app.post('/api/enroll_face/capture')
     @app.post('/api/enroll_face')
     @staff(admin=True)
     def enroll():
@@ -355,12 +367,27 @@ def create_app(test_config=None):
             return fail('Explicit passenger consent is required before enrollment.')
         if not engine.available:
             return fail('Face comparison is disabled; provision the models and encryption key first.',503)
-        if not db.holder(path(),identifier):
+        if 'frames' in data:
+            return fail('A live motion check is required. Refresh the page and start enrollment.')
+        holder = db.holder(path(),identifier)
+        if not holder:
             return fail('Pass not found.',404)
-        encrypted=engine.enroll(data.get('frames'))
-        if not db.save_template(path(),identifier,encrypted,engine.model_id,g.user['id']):
-            return fail('Pass not found.',404)
-        return jsonify(success=True,message='Encrypted face template stored. Raw images were not saved.')
+        current = db.get_template(path(),identifier)
+        previous = current['template'] if current else None
+        binding = (motion_binding(identifier, previous or b''), holder['id'], engine.model_id)
+        if request.path.endswith('/start'):
+            return jsonify(success=True, **registration.start(csrf_token(),binding))
+        if request.path.endswith('/capture'):
+            step = registration.advance(csrf_token(),binding,data.get('token'),engine,
+                                        data.get('image'),None)
+            return jsonify(success=True, **step)
+        encrypted = registration.consume(csrf_token(), binding, data.get('proof'))
+        if not encrypted:
+            return fail('Complete a fresh enrollment motion check before saving.')
+        if not db.save_template(path(),identifier,encrypted,engine.model_id,g.user['id'],
+                                expected=(holder['id'], previous)):
+            return fail('Pass or template changed. Start enrollment again.',409)
+        return jsonify(success=True,message='Motion check passed. Encrypted face template stored. Raw images were not saved.')
 
     @app.delete('/api/face/<identifier>')
     @staff(admin=True)

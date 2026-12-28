@@ -177,11 +177,16 @@ def delete_holder(path,id,actor):
         return True
 
 
-def save_template(path,pass_id,template,model_id,actor):
+def save_template(path,pass_id,template,model_id,actor,*,expected=None):
     with connection(path,True) as conn:
         row=conn.execute('SELECT id FROM passholders WHERE pass_id=?' + (' FOR UPDATE' if is_postgres(path) else ''),(pass_id,)).fetchone()
         if not row:
             return False
+        if expected is not None:
+            existing = conn.execute('SELECT template FROM biometrics WHERE holder_id=?' +
+                                    (' FOR UPDATE' if is_postgres(path) else ''),(row['id'],)).fetchone()
+            if expected != (row['id'], existing['template'] if existing else None):
+                return False
         conn.execute('INSERT INTO biometrics VALUES(?,?,?,?) ON CONFLICT(holder_id) DO UPDATE SET template=excluded.template,model_id=excluded.model_id,consent_at=excluded.consent_at', (row['id'],template,model_id,int(time.time())))
         _audit(conn,actor,'ENROLL_CONSENTED_TEMPLATE',pass_id)
         return True

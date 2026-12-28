@@ -44,7 +44,7 @@
 {% if user.role == 'admin' %}
 <div id="enrollmentIntro" class="stack" hidden>
   <strong id="enrollSelection"></strong>
-  <p class="muted">Take three live samples in good light. We save an encrypted face template and discard the images. No video recording is kept. Saving replaces any previous template.</p>
+  <p class="muted">Check physical proof, then follow six live prompts in good light. Watch for screens and photos. Each pose is checked before you can save. We save an encrypted face template and discard the images. No video recording is kept. Saving replaces any previous template.</p>
   <label class="check-label"><input type="checkbox" id="enrollConsent" disabled> Passenger consented to face enrollment and can revoke it.</label>
 </div>
 {% endif %}
@@ -64,8 +64,8 @@
 <div class="stack" id="enrollmentActions" hidden>
   <p id="enrollStatus" role="status" class="muted"></p>
   <div class="action-row">
-    <button class="btn-primary" id="captureSample" disabled>Capture sample (0/3)</button>
-    <button class="btn-secondary" id="resetSamples" disabled>Reset</button>
+    <button class="btn-primary" id="captureSample" disabled>Start enrollment check</button>
+    <button class="btn-secondary" id="resetSamples" disabled>Reset check</button>
     <button class="btn-primary" id="saveEnrollment" disabled>Save template</button>
     <button class="btn-secondary" id="cancelEnrollment">Cancel enrollment</button>
   </div>

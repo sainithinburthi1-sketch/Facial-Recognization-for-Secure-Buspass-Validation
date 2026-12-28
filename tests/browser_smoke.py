@@ -278,13 +278,31 @@ def test_admin_camera_recovery_and_capture(server,browser):
     assert page.evaluate('window.facing') == 'environment'
     assert page.locator('#webcamVideo').evaluate('v=>v.videoWidth') == 320
     expect(page.locator('#livePreview')).to_be_visible()
-    for i in range(3):
-        page.wait_for_timeout(350)
-        page.locator('#captureSample').click()
-        expect(page.locator('#captureSample')).to_contain_text(f'{i+1}/3')
-    expect(page.locator('#saveEnrollment')).to_be_enabled()
+    assert page.evaluate("webcam.captureFrameBase64().startsWith('data:image/jpeg;base64,')")
+    page.evaluate('WebcamController.prototype.captureFrameBase64 = () => window.testFrame')
+    capture = page.locator('#captureSample')
+    save = page.locator('#saveEnrollment')
+    capture.click()
+    expect(capture).to_have_text('Capture pose 1 of 6')
     page.locator('#stopCamera').click()
-    expect(page.locator('#saveEnrollment')).to_be_disabled()
-    expect(page.locator('#captureSample')).to_contain_text('0/3')
+    expect(save).to_be_disabled()
+    expect(capture).to_have_text('Start enrollment check')
+    expect(page.locator('#livePreview')).to_be_hidden()
+    page.locator('#enrollConsent').check()
+    start.click()
+    capture.click()
+    for step in range(1,7):
+        expect(capture).to_have_text(f'Capture pose {step} of 6')
+        prompt = page.locator('#enrollStatus').inner_text()
+        sign = 1 if 'left' in prompt else -1
+        yaw = sign*.22 if 'Turn' in prompt else 0
+        roll = sign*.32 if 'tilt' in prompt else 0
+        page.evaluate('frame => window.testFrame = frame', f'{step},{yaw},{roll}')
+        expect(save).to_be_disabled()
+        page.wait_for_timeout(700)
+        capture.click()
+    expect(save).to_be_enabled()
+    save.click()
+    expect(page.locator('#cameraStatus')).to_contain_text('Encrypted face template stored')
     expect(page.locator('#livePreview')).to_be_hidden()
     assert not errors,errors

@@ -192,15 +192,11 @@ def test_three_portals(app):
     engine.np=np
     engine.threshold=.50
     a,b = np.eye(128,dtype=np.float32)[:2]
-    def sample(image):
-        v = {'0':a, '1':b, '2':a+.03*b, '3':a-.03*b}[image]
-        return v/np.linalg.norm(v)
-    engine.embedding=sample
     samples=dict(pass_id='TEST-101',consent=True,frames=['0']*3)
     assert driver.post('/api/enroll_face',headers=dh,json=samples).status_code==403
     assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==400
     samples['frames']=['0','2','3']
-    assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==200
+    assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==400
     now = [100.]
     # Use the app's test clock for each time-limited prompt.
     app.extensions['motion_checks'].clock = lambda: now[0]
@@ -213,6 +209,52 @@ def test_three_portals(app):
         return v/np.linalg.norm(v), poses[image[:-1]]
     engine.observation = observe
     common = dict(pass_id='TEST-101', consent=True)
+    app.extensions['registration_checks'].clock = lambda: now[0]
+    def register(action='', **fields):
+        return admin.post('/api/enroll_face'+action, headers=ah, json=common | fields)
+    def next_pose(step, image):
+        now[0] += 1
+        return register('/capture',token=step['token'],image=image)
+    def enroll_all():
+        step = register('/start').json
+        for i in range(1,7):
+            assert step['step'] == i and 'proof' not in step
+            step = next_pose(step,step['prompt']+str(i)).json
+        return step['proof']
+
+    assert driver.post('/api/enroll_face/start',headers=dh,json=common).status_code==403
+    assert register('/start', consent=False).status_code==400
+    assert register(proof='invented').status_code==400
+    first = register('/start').json
+    assert register('/capture',token=first['token'],image='center1').status_code==400
+    first = register('/start').json
+    now[0] += 21
+    assert next_pose(first,'center1').status_code==400
+    first = register('/start').json
+    assert register('/cancel',token=first['token']).status_code==200
+    assert next_pose(first,'center1').status_code==400
+    for bad in ['center1','center2','other']:
+        first = register('/start').json
+        step = next_pose(first,'center1').json
+        assert next_pose(first,'center1').status_code==400
+        assert next_pose(step,bad).status_code==400
+        assert next_pose(step,step['prompt']+'2').status_code==400
+        assert not db.get_template(app.config['DATABASE'],'TEST-101')
+
+    expired = enroll_all()
+    now[0] += 46
+    assert register(proof=expired).status_code==400
+    approval = enroll_all()
+    assert register(proof=approval,pass_id='TEST-102').status_code==400
+    admin2,ah2 = login(app)
+    assert admin2.post('/api/enroll_face',headers=ah2,json=common|dict(proof=approval)).status_code==400
+    assert register(proof=approval).status_code==200
+    assert register(proof=approval).status_code==400
+    previous = db.get_template(app.config['DATABASE'],'TEST-101')
+    first = register('/start').json
+    assert next_pose(first,'left1').status_code==400
+    assert db.get_template(app.config['DATABASE'],'TEST-101') == previous
+
     def begin():
         return driver.post('/api/face/start',headers=dh,json=common).json
     def capture(step,image):

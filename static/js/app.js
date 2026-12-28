@@ -6,7 +6,7 @@ const faceAvailable = document.body.dataset.face === 'yes';
 const webcam = new WebcamController($('webcamVideo'));
 const money = value => value == null ? '—' : new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR'}).format(value/100);
 let cameraPending = false;
-let selected = null, requestId = null, busy = false, editing = null, enrollment = null, frames = [], holderOffset = 0, logOffset = 0;
+let selected = null, requestId = null, busy = false, editing = null, enrollment = null, registration = null, registrationTimer, holderOffset = 0, logOffset = 0;
 
 async function api(path, method='GET', body) {
     const headers = {'X-CSRF-Token':csrf};
@@ -71,10 +71,11 @@ function controls(){
         $('enrollmentIntro').hidden = $('enrollmentActions').hidden = !enrolling;
         $('enrollConsent').disabled = !enrolling || busy;
         $('cancelEnrollment').disabled = busy;
-        $('captureSample').disabled = !enrolling || !active || !allowed || frames.length>=3 || busy;
-        $('resetSamples').disabled = !frames.length || busy;
-        $('saveEnrollment').disabled = !enrolling || !active || frames.length!==3 || !allowed || busy;
-        $('captureSample').textContent = 'Capture sample (' + frames.length + '/3)';
+        $('captureSample').disabled = !enrolling || !active || !allowed || !!registration?.proof || busy;
+        $('resetSamples').disabled = !registration || busy;
+        $('saveEnrollment').disabled = !enrolling || !active || !allowed || !registration?.proof || busy;
+        $('captureSample').textContent = registration?.proof ? 'Check passed' :
+            registration ? 'Capture pose ' + registration.step + ' of ' + registration.total : 'Start enrollment check';
     }
  }
 }
@@ -91,11 +92,22 @@ function beginEnrollment(p) {
     $('enrollConsent').focus({preventScroll:true});
 }
 
+function discardRegistration(step) {
+    const token = step?.token || step?.proof;
+    if (token) api('/api/enroll_face/cancel','POST',{token}).catch(() => {});
+}
+
+function resetRegistration() {
+    clearTimeout(registrationTimer);
+    discardRegistration(registration);
+    registration = null;
+}
+
 function stopStaffCamera() {
     if (!faceAvailable) return;
     resetMotion();
     webcam.stopCamera();
-    frames = [];
+    resetRegistration();
     $('compareConsent').checked = false;
     if (admin) {
         $('enrollConsent').checked = false;
@@ -145,7 +157,7 @@ if (faceAvailable) {
         message('cameraStatus','Allow camera access in your browser. Waiting for live video…');
         try {
             if (!await webcam.startCamera($('cameraFacing').value)) return;
-            message('cameraStatus', enrollment ? 'Camera ready. Look straight ahead for the first sample.' :
+            message('cameraStatus', enrollment ? 'Camera ready. Select Start enrollment check.' :
                 'Camera ready. Select Start motion check.');
             $('livePreview').scrollIntoView({block:'center'});
         } catch (err) {
@@ -168,30 +180,58 @@ if (faceAvailable) {
             clearSelection();
             $('directory').scrollIntoView({block:'start'});
         });
-        $('captureSample').addEventListener('click', () => {
-            try {
-                const frame = webcam.captureFrameBase64();
-                if (frames.includes(frame)) throw new Error('Same image received. Move slightly and try again.');
-                frames.push(frame);
-                message('enrollStatus',frames.length === 3 ? 'Three samples ready. Select Save template.' :
-                    frames.length + ' of 3 captured. Move slightly and look at the camera.');
-            } catch (err) {
-                message('enrollStatus',err.message,true);
-            }
+        $('captureSample').addEventListener('click', async () => {
+            if (busy || !enrollment || !webcam.stream || registration?.proof || !$('enrollConsent').checked) return;
+            const stream = webcam.stream, passenger = enrollment;
+            busy = true;
+            clearTimeout(registrationTimer);
             controls();
+            try {
+                const body = {pass_id:passenger, consent:true};
+                if (registration) {
+                    body.token = registration.token;
+                    body.image = webcam.captureFrameBase64();
+                }
+                message('enrollStatus',registration ? 'Checking pose and face…' : 'Starting check…');
+                const next = await api(registration ? '/api/enroll_face/capture' : '/api/enroll_face/start','POST',body);
+                if (webcam.stream !== stream || passenger !== enrollment || document.hidden) {
+                    discardRegistration(next);
+                    return;
+                }
+                registration = next;
+                message('enrollStatus',next.proof ?
+                    'All six poses passed. Verify the passenger’s physical proof and select Save template within 45 seconds.' :
+                    poseInstructions[next.prompt] + ' Hold for a second, then capture within 20 seconds.');
+                registrationTimer = setTimeout(() => {
+                    stopStaffCamera();
+                    message('enrollStatus','Check expired. Confirm consent and restart.',true);
+                }, (next.expires_in || 20)*1000);
+            } catch (err) {
+                if (webcam.stream === stream) {
+                    resetRegistration();
+                    message('enrollStatus',err.message + ' Select Start enrollment check to retry.',true);
+                }
+            } finally {
+                busy = false;
+                controls();
+            }
         });
-        $('resetSamples').addEventListener('click', () => {
-            frames = [];
-            message('enrollStatus','Samples cleared. Capture three new samples.');
+        $('resetSamples').addEventListener('click',() => {
+            resetRegistration();
+            message('enrollStatus','Check cleared. Select Start enrollment check.');
             controls();
         });
         $('saveEnrollment').addEventListener('click',async () => {
-            if (busy || !enrollment || frames.length!==3 || !$('enrollConsent').checked) return;
+            if (busy || !enrollment || !registration?.proof || !$('enrollConsent').checked) return;
+            clearTimeout(registrationTimer);
             busy = true;
             controls();
-            message('enrollStatus','Checking and saving the face template…');
+            message('enrollStatus','Saving the verified template…');
             try {
-                const r = await api('/api/enroll_face','POST',{pass_id:enrollment,consent:true,frames});
+                const r = await api('/api/enroll_face','POST',{
+                    pass_id:enrollment,consent:true,proof:registration.proof
+                });
+                registration = null;
                 stopStaffCamera();
                 enrollment = null;
                 $('savedEnroll').hidden = true;
@@ -199,12 +239,10 @@ if (faceAvailable) {
                 message('cameraStatus',r.message);
                 await loadHolders();
             } catch (err) {
-                message('enrollStatus',err.message + ' Capture three new samples to retry.',true);
-                message('cameraStatus','Camera off. Restart to capture new samples.');
+                stopStaffCamera();
+                message('enrollStatus',err.message + ' Check enrollment status before retrying.',true);
             } finally {
-                frames = [];
                 busy = false;
-                webcam.stopCamera();
                 controls();
             }
         });
