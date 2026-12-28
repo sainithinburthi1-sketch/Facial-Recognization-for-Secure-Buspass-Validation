@@ -1,5 +1,9 @@
 # Secure Bus Pass Validator
 
+**Live portfolio demo:** [secure-buspass-demo.onrender.com](https://secure-buspass-demo.onrender.com/) — click Start demo to explore fictional passes and simulated fares.
+
+[Automated test results](https://github.com/sainithinburthi1-sketch/Facial-Recognization-for-Secure-Buspass-Validation/actions/runs/52272632713): backend, Chromium browser flows and OpenCV model compatibility checks passed. No real biometric accuracy or liveness was measured.
+
 A Flask and OpenCV portfolio prototype for staff-assisted bus-pass validation. It supports authenticated administrators and route-assigned drivers, passholder management, eligibility checks, atomic fare processing in Indian rupees, duplicate protection, receipts, and an optional **one-to-one** face comparison for consenting passengers.
 
 **Scope:** This is a research/demo application, not a certified identity, biometric, payment or public-transport system. Face comparison is disabled by default. It does not prove liveness and does not authorize or charge a passenger automatically. An authorized operator must inspect the physical pass and accepted proof and explicitly confirm the ride; the non-biometric workflow works independently.
