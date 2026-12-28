@@ -1,16 +1,26 @@
 'use strict';
 class WebcamController {
-    constructor(video) { this.video = video; this.stream = null; }
+    constructor(video) { this.video = video; this.generation = 0; this.stream = null; }
     async startCamera() {
         if (!this.video || !navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires HTTPS or localhost.');
         this.stopCamera();
+        const generation = this.generation;
         const stream = await navigator.mediaDevices.getUserMedia({video: {width: {ideal: 640}, height: {ideal: 480}, facingMode: 'user'}, audio: false});
+        if (generation !== this.generation) {
+            stream.getTracks().forEach(track => track.stop());
+            return false;
+        }
         this.stream = stream;
         try { this.video.srcObject = stream; await this.video.play(); }
-        catch (err) { this.stopCamera(); throw err; }
-        return true;
+        catch (err) {
+            if (generation !== this.generation) return false;
+            this.stopCamera();
+            throw err;
+        }
+        return generation === this.generation;
     }
     stopCamera() {
+        this.generation++;
         this.stream?.getTracks().forEach(track => track.stop());
         this.stream = null;
         if (this.video) this.video.srcObject = null;

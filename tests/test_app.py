@@ -191,9 +191,15 @@ def test_three_portals(app):
     engine.cipher=Fernet(Fernet.generate_key())
     engine.np=np
     engine.threshold=.50
-    engine.embedding=lambda image:np.eye(128,dtype=np.float32)[int(image)]
+    a,b = np.eye(128,dtype=np.float32)[:2]
+    def sample(image):
+        v = {'0':a, '1':b, '2':a+.03*b, '3':a-.03*b}[image]
+        return v/np.linalg.norm(v)
+    engine.embedding=sample
     samples=dict(pass_id='TEST-101',consent=True,frames=['0']*3)
     assert driver.post('/api/enroll_face',headers=dh,json=samples).status_code==403
+    assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==400
+    samples['frames']=['0','2','3']
     assert admin.post('/api/enroll_face',headers=ah,json=samples).status_code==200
     for image,expected in [('0',True),('1',False)]:
         result=driver.post('/api/face/compare',headers=dh,json=dict(
@@ -214,3 +220,24 @@ def test_three_portals(app):
     assert rider.get('/api/passholders').status_code==401
     assert admin.post('/api/accounts',headers=ah,json=account).status_code==200
     assert 'Test rider' not in rider.get('/passenger').get_data(as_text=True)
+
+
+def test_private_passholder_search(app):
+    c,h = login(app)
+    create_holder(c,h,name='Rider One')
+    create_holder(c,h,pass_id='BUS-202',name='Rider Two')
+    url = '/api/passholders/search'
+    for term, expected in [('rIDer o',['TEST-101']), ('bus-2',['BUS-202']),
+                           ('%',[]), ('_',[]), ('Rider',['BUS-202','TEST-101'])]:
+        response = c.post(url,json={'query':term},headers=h)
+        assert response.status_code == 200
+        assert [r['pass_id'] for r in response.json['data']] == expected
+        assert not response.json['has_more']
+    for term in (None, [], 'x'*101, 'a\x00b'):
+        assert c.post(url,json={'query':term},headers=h).status_code == 400
+    assert c.post(url,json={'query':'one'}).status_code == 403
+    assert c.get('/api/passholders?offset=oops').status_code == 400
+    assert c.get('/api/logs?limit=-1').status_code == 400
+    driver,dh = login(app,'driver')
+    assert driver.post(url,json={'query':'one'},headers=dh).status_code == 403
+    assert c.post('/logout',data={'csrf':'é'}).status_code == 403

@@ -73,7 +73,7 @@ def create_app(test_config=None):
 
     def valid_csrf():
         provided=request.headers.get('X-CSRF-Token','') if request.path.startswith('/api/') else request.form.get('csrf','')
-        return bool(session.get('csrf')) and hmac.compare_digest(session['csrf'],provided)
+        return bool(session.get('csrf')) and provided.isascii() and hmac.compare_digest(session['csrf'],provided)
 
     def staff(admin=False):
         def decorate(fn):
@@ -242,10 +242,30 @@ def create_app(test_config=None):
             values['version']=bounded_int(data.get('version'),'Version',10**9)
         return values
 
+    def page_number(key, default, minimum, maximum):
+        value = request.args.get(key, str(default))
+        if not re.fullmatch(r'[0-9]{1,7}', value) or not minimum <= int(value) <= maximum:
+            raise ValueError(f'{key} must be between {minimum} and {maximum}.')
+        return int(value)
+
+    def holder_page(query=''):
+        offset = page_number('offset', 0, 0, 1_000_000)
+        rows = db.list_holders(path(), limit=101, offset=offset, query=query)
+        return jsonify(success=True, data=rows[:100], has_more=len(rows)>100 and offset<1_000_000)
+
     @app.get('/api/passholders')
     @staff(admin=True)
     def list_passholders():
-        return jsonify(success=True,data=db.list_holders(path(),limit=100,offset=max(0,min(1_000_000,int(request.args.get('offset',0))))))
+        return holder_page()
+
+    @app.post('/api/passholders/search')
+    @staff(admin=True)
+    def search_passholders():
+        # Keep names and pass IDs out of URLs and standard HTTP access logs.
+        query = payload().get('query')
+        if not isinstance(query, str) or len(query)>100 or not query.isprintable():
+            raise ValueError('Enter up to 100 printable characters.')
+        return holder_page(query.strip())
 
     @app.post('/api/passholders')
     @staff(admin=True)
@@ -293,8 +313,8 @@ def create_app(test_config=None):
     @app.get('/api/logs')
     @staff()
     def logs():
-        limit=max(1,min(100,int(request.args.get('limit',50))))
-        offset=max(0,min(1_000_000,int(request.args.get('offset',0))))
+        limit=page_number('limit', 50, 1, 100)
+        offset=page_number('offset', 0, 0, 1_000_000)
         return jsonify(success=True,data=db.logs(path(),g.user,limit,offset))
 
     @app.post('/api/enroll_face')

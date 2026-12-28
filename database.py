@@ -130,9 +130,19 @@ def holder(path, pass_id):
         return dict(row) if row else None
 
 
-def list_holders(path, limit=100, offset=0):
+def list_holders(path, limit=100, offset=0, query=''):
+    sql = """SELECT p.*, EXISTS(SELECT 1 FROM biometrics b WHERE b.holder_id=p.id) AS enrolled
+             FROM passholders p"""
+    params = []
+    if query:
+        # Treat wildcard characters as text on both SQLite and PostgreSQL.
+        literal = query.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+        sql += """ WHERE LOWER(p.pass_id) LIKE LOWER(?) ESCAPE '!'
+                      OR LOWER(p.name) LIKE LOWER(?) ESCAPE '!'"""
+        params.extend([f'%{literal}%'] * 2)
+    sql += ' ORDER BY p.id DESC LIMIT ? OFFSET ?'
     with connection(path) as conn:
-        return [dict(r) for r in conn.execute('SELECT p.*, EXISTS(SELECT 1 FROM biometrics b WHERE b.holder_id=p.id) AS enrolled FROM passholders p ORDER BY p.id DESC LIMIT ? OFFSET ?', (limit,offset))]
+        return [dict(row) for row in conn.execute(sql, (*params, limit, offset))]
 
 
 def save_holder(path, values, actor, id=None):

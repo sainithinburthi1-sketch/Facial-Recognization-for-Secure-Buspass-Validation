@@ -16,7 +16,16 @@
 <p class="muted">Contact the administrator for renewals or to remove your face template. Carry your physical proof for verification.</p>
 <form method="post" action="{{ url_for('passenger_logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn-secondary">Sign out</button></form>
 <h2>Recent rides</h2>
-{% for ride in rides %}<div><strong>{{ ride.route }} · ₹{{ '%.2f'|format(ride.fare_paise/100) }}</strong><p class="muted">{{ ride.when }} IST</p></div>
+{% for ride in rides %}
+<details class="ride-receipt">
+  <summary>{{ ride.route }} · ₹{{ '%.2f'|format(ride.fare_paise/100) }}<span class="muted">{{ ride.when }} IST</span></summary>
+  <p>{{ ride.message }}</p>
+  <dl class="details">
+    <dt>Receipt</dt><dd>{{ ride.transaction_id[:12] }}</dd>
+    {% if ride.balance_after is not none %}<dt>Balance after ride</dt><dd>₹{{ '%.2f'|format(ride.balance_after/100) }}</dd>{% endif %}
+    {% if ride.rides_after is not none %}<dt>Rides left</dt><dd>{{ ride.rides_after }}</dd>{% endif %}
+  </dl>
+</details>
 {% else %}<p class="muted">No completed rides yet.</p>{% endfor %}
 {% else %}
 {% if error %}<p role="alert" class="notice error">{{ error }}</p>{% endif %}

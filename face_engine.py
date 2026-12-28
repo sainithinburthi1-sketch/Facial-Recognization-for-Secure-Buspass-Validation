@@ -77,6 +77,8 @@ class FaceEngine:
                 faces[:,3]*=height/rh
             if faces is None or len(faces)!=1:
                 raise FaceError('Exactly one face must be in the frame.')
+            if not np.isfinite(faces[0]).all():
+                raise FaceError('Invalid face landmarks.')
             x,y,w,h=map(int,faces[0][:4])
             if min(w,h)<100 or x<0 or y<0 or x+w>frame.shape[1] or y+h>frame.shape[0]:
                 raise FaceError('Move closer and keep your entire face in the frame.')
@@ -86,7 +88,7 @@ class FaceEngine:
             aligned=self.recognizer.alignCrop(frame,faces[0])
             embedding=self.recognizer.feature(aligned).astype(np.float32).reshape(-1)
         norm=np.linalg.norm(embedding)
-        if embedding.shape!=(128,) or not np.isfinite(embedding).all() or norm<=0:
+        if embedding.shape!=(128,) or not np.isfinite(embedding).all() or not np.isfinite(norm) or norm<=0:
             raise FaceError('Face feature extraction failed.')
         landmarks=faces[0]
         eye_span=abs(float(landmarks[6]-landmarks[4]))
@@ -100,8 +102,12 @@ class FaceEngine:
     def enroll(self, frames):
         if not isinstance(frames,list) or not 3<=len(frames)<=5:
             raise FaceError('Capture three to five face samples.')
-        np=self.np if self.available else None
+        if not self.available:
+            raise FaceError('Face comparison is not configured.')
+        np=self.np
         vectors=[self.embedding(frame) for frame in frames]
+        if len({v.tobytes() for v in vectors}) != len(vectors):
+            raise FaceError('Repeated sample. Move slightly between captures and try again.')
         # Reject mismatched captures, as determined by the configured baseline.
         if any(float(a@b)<self.threshold for i,a in enumerate(vectors) for b in vectors[i+1:]):
             raise FaceError('Samples are inconsistent; capture the same consenting person.')
@@ -122,9 +128,16 @@ class FaceEngine:
         from cryptography.fernet import InvalidToken
         try:
             ref=self.np.frombuffer(self.cipher.decrypt(template),dtype='<f4')
-        except InvalidToken as exc:
+        except (InvalidToken, ValueError, TypeError) as exc:
             raise FaceError('Stored template is unavailable; re-enrollment is required.') from exc
-        if ref.shape!=(128,) or not self.np.isfinite(ref).all():
+        np = self.np
+        def unit_feature(value):
+            return (isinstance(value, np.ndarray) and value.shape == (128,)
+                    and np.isfinite(value).all() and np.isclose(np.linalg.norm(value), 1, atol=1e-4))
+
+        if not unit_feature(vector):
+            raise FaceError('Invalid face sample. Capture another frame.')
+        if not unit_feature(ref):
             raise FaceError('Stored template is invalid.')
         score=float(self.np.clip(ref@vector,-1,1))
         return {'similarity':round(score,4),'match':score>=self.threshold,'advisory':True,'liveness_verified':False}

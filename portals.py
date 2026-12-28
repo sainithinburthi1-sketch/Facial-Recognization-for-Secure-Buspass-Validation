@@ -107,7 +107,7 @@ def register(app, staff, csrf_token, username_pattern, pass_pattern, dummy_hash)
             if not rider:
                 session.clear()
                 return signin('Access changed. Please sign in again.')
-            rows = conn.execute("""SELECT timestamp,route,fare_paise FROM validation_logs
+            rows = conn.execute("""SELECT timestamp,route,fare_paise,transaction_id,message,balance_after,rides_after FROM validation_logs
                 WHERE pass_id=? AND status='VALID' ORDER BY timestamp DESC,id DESC LIMIT 50""",(rider['pass_id'],)).fetchall()
         rides = [dict(row,when=datetime.fromtimestamp(row['timestamp'],db.TZ).strftime('%d %b %Y · %H:%M')) for row in rows]
         status = db.eligibility(rider,rider['route'])[0]

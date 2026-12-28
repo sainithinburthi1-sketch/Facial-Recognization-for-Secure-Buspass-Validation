@@ -55,7 +55,8 @@ def test_public_browser_workflow(server,browser):
         p.get_by_role('button',name='Start demo').click()
         expect(p.locator('h1')).to_have_text('Secure Pass Validator')
         expect(p.locator('#statValid')).to_have_text('0')
-    check(a,'DEMO-101')
+    a.locator('[data-demo="DEMO-101"]').click()
+    expect(a.locator('#passId')).to_have_value('DEMO-101')
     expect(a.locator('#validationStatus')).to_contain_text('eligible')
     expect(a.locator('#confirmRide')).to_be_disabled()
     ride(a)
@@ -91,6 +92,14 @@ def test_admin_browser_crud(server,browser):
     p.get_by_role('button',name='Save pass').click()
     row=p.locator('#holderRows tr').filter(has_text='TEST-123')
     expect(row).to_contain_text('Fictional browser rider')
+    p.locator('#holderQuery').fill('absent')
+    p.locator('#holderQuery').press('Enter')
+    expect(p.locator('#holderRows')).to_contain_text('No matching passholders')
+    p.locator('#holderQuery').fill('test-12')
+    p.locator('#holderQuery').press('Enter')
+    expect(row).to_have_count(1)
+    p.get_by_role('button',name='Show all').click()
+    expect(p.locator('#holderQuery')).to_have_value('')
     row.get_by_role('button',name='Edit',exact=True).click()
     p.locator('#regName').fill('Edited fictional rider')
     p.get_by_role('button',name='Save pass').click()
@@ -109,6 +118,9 @@ def test_admin_browser_crud(server,browser):
     passenger.get_by_role('button',name='View my pass').click()
     expect(passenger.locator('main')).to_contain_text('Edited fictional rider')
     expect(passenger.locator('main')).to_contain_text('₹7.50')
+    passenger.locator('summary').click()
+    expect(passenger.locator('.ride-receipt')).to_contain_text('Fare deducted.')
+    expect(passenger.locator('.ride-receipt dd').first).to_have_text(p.locator('#logRows td').nth(1).inner_text())
     expect(p.locator('#statValid')).to_have_text('1')
     expect(p.locator('#logRows')).to_contain_text('TEST-123')
     p.once('dialog',lambda dialog:dialog.accept())
@@ -142,3 +154,18 @@ def test_local_camera(server,browser):
     page.locator('#localClear').click()
     expect(page.locator('#localVideo')).to_be_hidden()
     assert all(method=='GET' and '/demo-models/' in url for method,url in requests),requests
+
+
+def test_cancel_pending_camera(server,browser):
+    page=browser.new_page()
+    page.goto(server(True))
+    page.get_by_role('button',name='Start demo').click()
+    assert page.evaluate("""async () => {
+        let complete, stopped = false;
+        navigator.mediaDevices.getUserMedia = () => new Promise(resolve => complete = resolve);
+        const camera = new WebcamController(document.createElement('video'));
+        const started = camera.startCamera();
+        camera.stopCamera();
+        complete({getTracks: () => [{stop: () => stopped = true}]});
+        return !(await started) && stopped && !camera.stream;
+    }""")

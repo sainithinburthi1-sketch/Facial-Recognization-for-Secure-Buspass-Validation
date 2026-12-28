@@ -1,32 +1,29 @@
 # Secure Bus Pass Validator
 
-## Registered portals
-
-The public demo stays isolated. For the hosted service keep the existing demo settings and set these two private Render environment values, then redeploy.
-
-- `BUSPASS_PORTAL_DATABASE_URL` holds the Neon PostgreSQL connection string including `sslmode=require`. Use a dedicated empty database. Never commit the connection string.
-- `BUSPASS_ADMIN_PASSWORD` is a unique initial password of 12–256 characters. Sign in as `admin` and remove this environment value after setup. It only creates the first administrator in an empty staff database. Keep the existing random `BUSPASS_SECRET_KEY` stable and backed up securely. Separate session and template keys are derived from it. Losing it makes stored templates unusable.
-
-The registered service initializes tables on startup. Set up a recovery plan and test restoring encrypted backups before collecting real passenger data. Verify the upstream model licenses and calibrate on private, consented samples before operational use.
-
-1. At `/portal/login`, the administrator selects **New passholder**, enters a unique ID, name, type, route, expiry, balance or rides and status, then saves. **Edit** renews or suspends a pass. **Access** issues or resets the passenger password. Provide credentials privately.
-2. For optional enrollment, select **Enroll**, obtain explicit consent, start the camera, capture three samples and save. The server processes the frames in memory and stores the encrypted template. **Revoke template** removes it. Verified OpenCV models download at startup. If unavailable, staff can still check physical proof.
-3. Under **Account access**, choose **Conductor** and assign a username, route and password. Conductors use the same staff sign-in and receive a restricted dashboard. Check the pass ID, obtain consent and compare with the webcam. Inspect physical proof before confirming a ride. Comparison alone never deducts a fare. The experimental cosine threshold defaults to 0.50 and can be set with `BUSPASS_PORTAL_THRESHOLD`. A photo may match.
-4. At `/portal/passenger`, sign in with pass ID and password for the digital pass, balance, remaining rides, expiry, enrollment status and last 50 completed rides. Resetting the password signs out previous sessions.
-
-Standalone private deployments use `/login` and `/passenger` without the hosted prefix.
-
-[Local webcam and spoof trials, plus PostgreSQL migration instructions](LOCAL_TESTS.md)
+A Flask and OpenCV portfolio prototype for staff-assisted bus-pass validation. It supports authenticated administrators and route-assigned drivers, passholder management, eligibility checks, atomic fare processing in Indian rupees, duplicate protection, receipts, and an optional **one-to-one** face comparison for consenting passengers.
 
 **Live portfolio demo:** [secure-buspass-demo.onrender.com](https://secure-buspass-demo.onrender.com/) — click Start demo to explore fictional passes and simulated fares.
 
-[Automated test results](https://github.com/sainithinburthi1-sketch/Facial-Recognization-for-Secure-Buspass-Validation/actions/runs/52272632713): backend, Chromium browser flows and OpenCV model compatibility checks passed. No real biometric accuracy or liveness was measured.
+[Installation](#local-setup-python-312) · [Registered portals](#registered-portals) · [API](#api-summary) · [Latest CI runs](https://github.com/sainithinburthi1-sketch/Facial-Recognization-for-Secure-Buspass-Validation/actions/workflows/ci.yml)
 
-A Flask and OpenCV portfolio prototype for staff-assisted bus-pass validation. It supports authenticated administrators and route-assigned drivers, passholder management, eligibility checks, atomic fare processing in Indian rupees, duplicate protection, receipts, and an optional **one-to-one** face comparison for consenting passengers.
+## Explore the app
+
+| Role | What to try |
+| --- | --- |
+| Demo visitor | Select **DEMO-101** to check a prepaid pass. Confirm a simulated ride, then try again within 30 seconds to see duplicate protection. **DEMO-103** shows an expired pass. |
+| Administrator | Search by part of a name or pass ID. Choose **Show all** to clear the filter. Use **Access** to issue passenger credentials. |
+| Conductor | Check the route and pass, inspect physical proof, then confirm the ride. The receipt shows the transaction reference. |
+| Passenger | Open a recent ride to see its receipt reference, how the fare was applied and what remained after the ride. |
+
+### How a ride is processed
+
+The browser sends a pass ID to Flask. The server checks eligibility against the staff account’s route. Once staff confirm the ride, a database transaction checks eligibility again, applies the fare rules and saves the receipt. The public sandbox uses isolated SQLite databases. The registered service can use PostgreSQL.
+
+The camera is optional. Staff must select a pass and confirm consent before opening it. Hiding the tab stops the staff camera and clears unsaved samples. Enrollment rejects identical feature vectors and inconsistent samples. These checks cannot detect every replay or establish liveness. Automated tests check software behavior, not recognition accuracy.
 
 ## Try camera recognition on the public site
 
-Start demo → check DEMO-101 → consent to using your own face → Start camera → Save face reference → Compare face. The page downloads about 8 MB of integrity-pinned [face-api 1.7.15](https://www.npmjs.com/package/@vladmandic/face-api) assets from this site. Camera frames and the reference stay in the tab. The first capture defines the reference for that fictional pass. Refreshing, switching passes, signing out, clearing data or a five-minute timeout removes it. The browser compares 128-value descriptors with an experimental Euclidean distance cutoff of 0.50. No real identity, accuracy or liveness is established. A photo can match. Manual confirmation remains independent.
+Start demo → select DEMO-101 → consent to using your own face → Start camera → Save face reference → Compare face. The page downloads about 8 MB of integrity-pinned [face-api 1.7.15](https://www.npmjs.com/package/@vladmandic/face-api) assets from this site. Camera frames and the reference stay in the tab. The first capture defines the reference for that fictional pass. Refreshing, switching passes, signing out, clearing data or a five-minute timeout removes it. The browser compares 128-value descriptors with an experimental Euclidean distance cutoff of 0.50. No real identity, accuracy or liveness is established. A photo can match. Manual confirmation remains independent.
 
 Run `python browser_models.py` to prepare local browser assets before deployment. The server can also provision them on first use. The private staff workflow below uses a separate OpenCV engine.
 
@@ -64,6 +61,24 @@ python app.py
 Enter strong, unique passwords at the prompts. Open http://127.0.0.1:5000 and sign in. No default passwords are included. On Windows PowerShell the commands above also work; quoting is supported. `python -m flask --app app disable-user USERNAME` revokes an account, including existing sessions.
 
 Demo pass IDs: `DEMO-101` (prepaid rides), `DEMO-102` (unlimited monthly), `DEMO-103` (expired), `DEMO-104` (another route), `DEMO-105` (no balance). Demo mode uses a separate `instance/demo.sqlite3` database by default and never creates fake analytics or facial images. Seed refuses non-demo database names. For normal operation, unset demo mode and use a new `instance/buspass.sqlite3`; enroll real data only with appropriate governance and consent. Old `data/buspass.db` is deliberately not imported: it could contain synthetic or sensitive records.
+
+## Registered portals
+
+The public demo stays isolated. For the hosted service keep the existing demo settings and set these two private Render environment values, then redeploy.
+
+- `BUSPASS_PORTAL_DATABASE_URL` holds the Neon PostgreSQL connection string including `sslmode=require`. Use a dedicated empty database. Never commit the connection string.
+- `BUSPASS_ADMIN_PASSWORD` is a unique initial password of 12–256 characters. Sign in as `admin` and remove this environment value after setup. It only creates the first administrator in an empty staff database. Keep the existing random `BUSPASS_SECRET_KEY` stable and backed up securely. Separate session and template keys are derived from it. Losing it makes stored templates unusable.
+
+The registered service initializes tables on startup. Set up a recovery plan and test restoring encrypted backups before collecting real passenger data. Verify the upstream model licenses and calibrate on private, consented samples before operational use.
+
+1. At `/portal/login`, the administrator selects **New passholder**, enters a unique ID, name, type, route, expiry, balance or rides and status, then saves. **Edit** renews or suspends a pass. **Access** issues or resets the passenger password. Provide credentials privately.
+2. For optional enrollment, select **Enroll**, obtain explicit consent, start the camera, capture three samples and save. The server processes the frames in memory and stores the encrypted template. **Revoke template** removes it. Verified OpenCV models download at startup. If unavailable, staff can still check physical proof.
+3. Under **Account access**, choose **Conductor** and assign a username, route and password. Conductors use the same staff sign-in and receive a restricted dashboard. Check the pass ID, obtain consent and compare with the webcam. Inspect physical proof before confirming a ride. Comparison alone never deducts a fare. The experimental cosine threshold defaults to 0.50 and can be set with `BUSPASS_PORTAL_THRESHOLD`. A photo may match.
+4. At `/portal/passenger`, sign in with pass ID and password for the digital pass, balance, remaining rides, expiry, enrollment status and last 50 completed rides. Resetting the password signs out previous sessions.
+
+Standalone private deployments use `/login` and `/passenger` without the hosted prefix.
+
+[Local webcam and spoof trials, plus PostgreSQL migration instructions](LOCAL_TESTS.md)
 
 ## Workflow
 
@@ -143,10 +158,15 @@ CI separates backend unit tests, real Chromium interaction tests, and OpenCV mod
 
 All `/api/` endpoints require staff sessions. POST/PUT/DELETE require a CSRF token. Admin-only: GET/POST `/api/passholders`, PUT/DELETE `/api/passholders/<id>`, POST `/api/enroll_face`, DELETE `/api/face/<pass_id>`, GET `/api/audit`. Both roles: POST `/api/check`, POST `/api/validate`, POST `/api/face/compare`, GET `/api/stats`, GET `/api/logs`. The former continuous `/api/validate_frame` and training endpoint are intentionally removed. Public `/login` and `/healthz` do not expose passenger records.
 
+### Find passholders
+
+Administrators can send a JSON body such as `{"query":"DEMO"}` to `POST /api/passholders/search?offset=0` with their session and `X-CSRF-Token`. The search treats wildcard characters literally. Each page returns up to 100 records in `data`. If `has_more` is true, increase the offset by 100. The search term stays out of the URL.
+
 ## Source layout
 
 - `app.py`: app factory, auth, roles, validation, APIs and secure response headers
-- `database.py`: SQLite data access, transactional ride receipts and audit log
+- `portals.py`: passenger sessions, receipts and account management
+- `database.py`, `postgres.py`: SQLite and PostgreSQL data access, transactional ride receipts and audit log
 - `face_engine.py`: optional face embeddings, image quality gates and encrypted templates
 - `evaluate_faces.py`: offline evaluation and threshold calibration
 - `seed_data.py`: fictional records, separate demo database

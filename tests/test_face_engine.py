@@ -18,13 +18,22 @@ def engine():
 def test_encrypt_and_compare_without_retaining_frames():
     f=engine();a=np.zeros(128,dtype=np.float32);a[0]=1
     b=np.zeros(128,dtype=np.float32);b[1]=1
-    f.embedding=lambda sample: {'a':a,'b':b}[sample]
-    encrypted=f.enroll(['a','a','a'])
+    left, right = a.copy(), a.copy()
+    left[1], right[1] = .02, -.02
+    f.embedding=lambda sample: {'a':a,'b':b,'left':left/np.linalg.norm(left),
+                                'right':right/np.linalg.norm(right)}[sample]
+    encrypted=f.enroll(['left','a','right'])
     assert encrypted!=a.tobytes()
     assert f.compare('a',encrypted,'test-model')==dict(similarity=1.0,match=True,advisory=True,liveness_verified=False)
     assert not f.compare('b',encrypted,'test-model')['match']
     with pytest.raises(FaceError): f.compare('a',encrypted,'old-model')
-    with pytest.raises(FaceError): f.enroll(['a','b','a'])
+    with pytest.raises(FaceError, match='inconsistent'): f.enroll(['a','b','left'])
+    with pytest.raises(FaceError, match='Repeated'): f.enroll(['a','left','a'])
+    for invalid in (a*2, a*0, a[:5], a*np.nan):
+        with pytest.raises(FaceError, match='sample'):
+            f.compare_vector(invalid, encrypted, f.model_id)
+        with pytest.raises(FaceError, match='template'):
+            f.compare_vector(a, f.cipher.encrypt(invalid.tobytes()), f.model_id)
     with pytest.raises(FaceError): f.enroll(['a'])
 
 
