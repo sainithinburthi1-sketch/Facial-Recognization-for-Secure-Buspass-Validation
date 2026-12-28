@@ -35,6 +35,9 @@ class FaceEngine:
         self.available=True
 
     def embedding(self, image):
+        return self.observation(image)[0]
+
+    def observation(self, image):
         if not self.available:
             raise FaceError('Face comparison is not configured.')
         from PIL import Image, UnidentifiedImageError
@@ -84,7 +87,14 @@ class FaceEngine:
         norm=np.linalg.norm(embedding)
         if embedding.shape!=(128,) or not np.isfinite(embedding).all() or norm<=0:
             raise FaceError('Face feature extraction failed.')
-        return embedding/norm
+        landmarks=faces[0]
+        eye_span=abs(float(landmarks[6]-landmarks[4]))
+        if eye_span<10:
+            raise FaceError('Keep both eyes visible.')
+        relative_nose=(float(landmarks[8])-float(landmarks[4]+landmarks[6])/2)/eye_span
+        if not np.isfinite(relative_nose):
+            raise FaceError('Invalid face landmarks.')
+        return embedding/norm,relative_nose
 
     def enroll(self, frames):
         if not isinstance(frames,list) or not 3<=len(frames)<=5:
@@ -101,6 +111,9 @@ class FaceEngine:
         return self.cipher.encrypt((mean/norm).astype('<f4').tobytes())
 
     def compare(self, image, template, model_id):
+        return self.compare_vector(self.embedding(image),template,model_id)
+
+    def compare_vector(self, vector, template, model_id):
         if not self.available:
             raise FaceError('Face comparison is not configured.')
         if model_id!=self.model_id:
@@ -112,5 +125,5 @@ class FaceEngine:
             raise FaceError('Stored template is unavailable; re-enrollment is required.') from exc
         if ref.shape!=(128,) or not self.np.isfinite(ref).all():
             raise FaceError('Stored template is invalid.')
-        score=float(self.np.clip(ref@self.embedding(image),-1,1))
+        score=float(self.np.clip(ref@vector,-1,1))
         return {'similarity':round(score,4),'match':score>=self.threshold,'advisory':True,'liveness_verified':False}

@@ -1,5 +1,7 @@
 # Secure Bus Pass Validator
 
+[Local webcam and spoof trials, plus PostgreSQL migration instructions](LOCAL_TESTS.md)
+
 **Live portfolio demo:** [secure-buspass-demo.onrender.com](https://secure-buspass-demo.onrender.com/) — click Start demo to explore fictional passes and simulated fares.
 
 [Automated test results](https://github.com/sainithinburthi1-sketch/Facial-Recognization-for-Secure-Buspass-Validation/actions/runs/52272632713): backend, Chromium browser flows and OpenCV model compatibility checks passed. No real biometric accuracy or liveness was measured.
@@ -46,7 +48,7 @@ Demo pass IDs: `DEMO-101` (prepaid rides), `DEMO-102` (unlimited monthly), `DEMO
 1. Admin creates a unique pass with type, assigned route, expiry, balance and optional prepaid rides. Admin can edit, delete and revoke face templates. Driver cannot manage passenger records.
 2. Staff enters the presented pass ID and checks eligibility; the assigned route comes from the authenticated server-side account, not a request parameter.
 3. Optional consented face comparison checks the selected pass only; the camera starts on demand. Staff must manually inspect accepted proof even if comparison suggests a match.
-4. Staff checks the confirmation box and submits a ride. Within one SQLite transaction, the application verifies status, expiry, route, duplicate protection, available rides or balance, applies the debit, and inserts a receipt. Repeated UUID requests replay the original receipt, not another charge. Successful validation begins the 30-second cooldown. The default fare is ₹2.50 (250 paise); set `BUSPASS_FARE_PAISE` for the intended currency policy. `Unlimited Monthly` is unlimited; `Monthly Commuter` is explicitly prepaid/paid, not unlimited.
+4. Staff checks the confirmation box and submits a ride. Within one database transaction, the application verifies status, expiry, route, duplicate protection, available rides or balance, applies the debit, and inserts a receipt. Repeated UUID requests replay the original receipt, not another charge. Successful validation begins the 30-second cooldown. The default fare is ₹2.50 (250 paise); set `BUSPASS_FARE_PAISE` for the intended currency policy. `Unlimited Monthly` is unlimited; `Monthly Commuter` is explicitly prepaid/paid, not unlimited.
 5. Driver sees their own receipts and stats; admin sees all. Analytics reflect actual transactions rather than fabricated scores.
 
 ## Optional face comparison (experimental)
@@ -92,7 +94,7 @@ gunicorn --bind 127.0.0.1:8000 --workers 1 --threads 4 'app:create_app()'
 
 `Dockerfile` contains a non-root Gunicorn container and health check. Build with `docker build -t buspass .`; provide a private environment file containing the secret and settings and mount a persistent writable volume at `/var/lib/buspass`. Run behind an HTTPS reverse proxy; do not expose the container's port directly to the public network. Use `docker run --rm -it --env-file /secure/path/buspass.env -v buspass-data:/var/lib/buspass buspass python -m flask --app app create-user ...` to create accounts interactively. Provision optional model files as read-only volumes at configured paths. `/healthz` reports database connectivity without revealing passenger information.
 
-SQLite WAL plus a single write transaction is suitable for a single-host portfolio demo. A multi-bus deployment needs a managed PostgreSQL migration, per-device credentials, monitored queues, backups, load testing, reliability planning, and validated security/privacy controls. An optional public sandbox deployment is described below. It is not an operational multi-bus deployment.
+SQLite WAL plus a single write transaction is suitable for a single-host portfolio demo. Private staff deployments can now select PostgreSQL with BUSPASS_DB. A multi-bus deployment still needs per-device credentials, monitored queues, backups, load testing, reliability planning, and validated security/privacy controls. An optional public sandbox deployment is described below. It is not an operational multi-bus deployment.
 
 ## Deploy a public portfolio sandbox on Render
 

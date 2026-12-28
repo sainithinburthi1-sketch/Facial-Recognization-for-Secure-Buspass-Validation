@@ -256,4 +256,4 @@ def stats(path,operator):
         if operator['role']!='admin':
             where+=' AND operator_id=?'; args.append(operator['id'])
         row=conn.execute(f"SELECT COUNT(*) AS total, SUM(CASE WHEN status='VALID' THEN 1 ELSE 0 END) AS valid, SUM(CASE WHEN status='DUPLICATE_TAP' THEN 1 ELSE 0 END) AS duplicate, SUM(fare_paise) AS revenue FROM validation_logs WHERE {where}",args).fetchone()
-        return dict(total=row['total'],valid=row['valid'] or 0,duplicate=row['duplicate'] or 0,revenue_paise=row['revenue'] or 0)
+        return dict(total=row['total'],valid=int(row['valid'] or 0),duplicate=int(row['duplicate'] or 0),revenue_paise=int(row['revenue'] or 0))
