@@ -3,7 +3,7 @@ services:
     name: secure-buspass-demo
     runtime: python
     plan: free
-    buildCommand: python -m pip install -r requirements.txt
+    buildCommand: python -m pip install -r requirements.txt && python browser_models.py
     startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 'app:create_app()'
     healthCheckPath: /healthz
     envVars:

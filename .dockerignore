@@ -12,3 +12,4 @@ data
 *.key
 private
 private_models
+static/face-v1

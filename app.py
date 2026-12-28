@@ -189,6 +189,20 @@ def create_app(test_config=None):
         session.clear()
         return redirect(url_for('login'))
 
+    @app.get('/demo-models/<name>')
+    @staff()
+    def browser_model(name):
+        from browser_models import ASSETS, DIRECTORY, install
+        from flask import send_from_directory
+        if not public or name not in ASSETS:
+            return fail('Not found.',404)
+        try:
+            install()
+        except Exception:
+            app.logger.exception('Browser model package unavailable')
+            return fail('Camera models unavailable. Retry or continue manually.',503)
+        return send_from_directory(DIRECTORY,name)
+
     @app.get('/')
     @staff()
     def index():

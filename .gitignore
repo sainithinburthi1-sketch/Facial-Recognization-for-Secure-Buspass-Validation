@@ -84,3 +84,4 @@ desktop.ini
 *.key
 /private_models/
 /private/
+/static/face-v1/

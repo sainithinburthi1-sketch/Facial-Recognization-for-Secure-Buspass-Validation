@@ -104,3 +104,28 @@ def test_admin_browser_crud(server,browser):
     p.get_by_role('button',name='Sign out').click()
     expect(p.locator('#username')).to_be_visible()
     assert not errors,errors
+
+
+def test_local_camera(server,browser):
+    page=browser.new_page()
+    page.set_default_timeout(60000)
+    page.add_init_script("""navigator.mediaDevices.getUserMedia = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width=640; canvas.height=480;
+        const ctx=canvas.getContext('2d');
+        setInterval(()=>ctx.fillRect(0,0,640,480),100);
+        return canvas.captureStream(10);
+    };""")
+    page.goto(server(True))
+    page.get_by_role('button',name='Start demo').click()
+    check(page,'DEMO-101')
+    page.locator('#localConsent').check()
+    requests=[]
+    page.on('request',lambda r: requests.append((r.method,r.url)))
+    page.locator('#localStart').click()
+    expect(page.locator('#localResult')).to_contain_text('Look straight',timeout=60000)
+    page.locator('#localScan').click()
+    expect(page.locator('#localResult')).to_contain_text('exactly one face',timeout=60000)
+    page.locator('#localClear').click()
+    expect(page.locator('#localVideo')).to_be_hidden()
+    assert all(method=='GET' and '/demo-models/' in url for method,url in requests),requests

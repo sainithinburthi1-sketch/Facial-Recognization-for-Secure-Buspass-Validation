@@ -21,4 +21,6 @@ This project is a portfolio prototype. Do not use it for unattended access, real
 
 ### Public portfolio sandbox
 
-`BUSPASS_PUBLIC_DEMO=1` requires demo mode, a dedicated demo.sqlite3 gate database and no biometric configuration. It prevents staff sign-in and enables a limited, per-visitor fictional driver session. Only built-in demo pass identifiers can enter the validation logs. Never mount an operational or biometric database. The Render configuration uses temporary storage; use one worker and do not reuse these settings for production. The 30-minute sessions, creation throttling and session cap are basic resource controls, not a production abuse-prevention guarantee.
+`BUSPASS_PUBLIC_DEMO=1` requires demo mode, a dedicated demo.sqlite3 gate database and no server biometric configuration. It prevents staff sign-in and enables a limited, per-visitor fictional driver session. Only built-in demo pass identifiers can enter the validation logs. Never mount an operational or biometric database. The Render configuration uses temporary storage; use one worker and do not reuse these settings for production. The 30-minute sessions, creation throttling and session cap are basic resource controls, not a production abuse-prevention guarantee.
+
+Public camera checks use a browser-memory reference for one selected pass. The client result cannot authorize a ride. Camera code sends no capture or face vector to the server. Treat the browser as untrusted.

@@ -8,7 +8,13 @@
 
 A Flask and OpenCV portfolio prototype for staff-assisted bus-pass validation. It supports authenticated administrators and route-assigned drivers, passholder management, eligibility checks, atomic fare processing in Indian rupees, duplicate protection, receipts, and an optional **one-to-one** face comparison for consenting passengers.
 
-**Scope:** This is a research/demo application, not a certified identity, biometric, payment or public-transport system. Face comparison is disabled by default. It does not prove liveness and does not authorize or charge a passenger automatically. An authorized operator must inspect the physical pass and accepted proof and explicitly confirm the ride; the non-biometric workflow works independently.
+## Try camera recognition on the public site
+
+Start demo → check DEMO-101 → consent to using your own face → Start camera → Save face reference → Compare face. The page downloads about 8 MB of integrity-pinned [face-api 1.7.15](https://www.npmjs.com/package/@vladmandic/face-api) assets from this site. Camera frames and the reference stay in the tab. The first capture defines the reference for that fictional pass. Refreshing, switching passes, signing out, clearing data or a five-minute timeout removes it. The browser compares 128-value descriptors with an experimental Euclidean distance cutoff of 0.50. No real identity, accuracy or liveness is established. A photo can match. Manual confirmation remains independent.
+
+Run `python browser_models.py` to prepare local browser assets before deployment. The server can also provision them on first use. The private staff workflow below uses a separate OpenCV engine.
+
+**Scope:** This is a research/demo application, not a certified identity, biometric, payment or public-transport system. Server-side staff face comparison is disabled by default. It does not prove liveness and does not authorize or charge a passenger automatically. An authorized operator must inspect the physical pass and accepted proof and explicitly confirm the ride; the non-biometric workflow works independently.
 
 ## Local setup (Python 3.12)
 
@@ -98,7 +104,7 @@ SQLite WAL plus a single write transaction is suitable for a single-host portfol
 
 ## Deploy a public portfolio sandbox on Render
 
-The included [Render Blueprint](render.yaml) runs the actual Flask/Gunicorn application on a free web service without a separate database or permanent disk. Only fictional demo passes are available. Visitors select **Start demo** instead of signing in; each gets a separate 30-minute sandbox with driver permissions, five fictional records, simulated fares and their own receipts. Staff login, passholder editing, real data entry and biometrics are unavailable. The public sandbox is single-worker, rate-limited, and capped at 100 sessions; inactive/expired sandbox files are removed on later demo starts. Free hosting can sleep or restart, clearing temporary demo data. Never deploy operational records with this blueprint.
+The included [Render Blueprint](render.yaml) runs the actual Flask/Gunicorn application on a free web service without a separate database or permanent disk. Only fictional demo passes are available. Visitors select **Start demo** instead of signing in; each gets a separate 30-minute sandbox with driver permissions, five fictional records, simulated fares and their own receipts. Staff login, passholder editing and server biometric enrollment are unavailable. Optional public comparisons run only in the browser. The public sandbox is single-worker, rate-limited, and capped at 100 sessions; inactive/expired sandbox files are removed on later demo starts. Free hosting can sleep or restart, clearing temporary demo data. Never deploy operational records with this blueprint.
 
 1. Sign into [Render](https://dashboard.render.com/), choose **New → Blueprint** and connect this repository.
 2. Select the main branch and review the free service described by `render.yaml`. Render generates the session secret; no password or biometric key is needed.

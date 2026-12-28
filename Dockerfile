@@ -4,9 +4,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 tzdata && rm -rf /var/lib/apt/lists/* && useradd --system --create-home --uid 10001 buspass && mkdir -p /var/lib/buspass && chown buspass:buspass /var/lib/buspass
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py postgres.py database.py face_engine.py seed_data.py demo_data.py public_demo.py ./
+COPY app.py browser_models.py postgres.py database.py face_engine.py seed_data.py demo_data.py public_demo.py ./
 COPY templates ./templates
 COPY static ./static
+RUN python browser_models.py && chmod -R a+rX static/face-v1
 USER buspass
 EXPOSE 8000
 VOLUME ["/var/lib/buspass"]
