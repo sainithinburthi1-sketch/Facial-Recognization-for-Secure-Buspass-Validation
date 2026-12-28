@@ -160,6 +160,7 @@ def test_cancel_pending_camera(server,browser):
     page=browser.new_page()
     page.goto(server(True))
     page.get_by_role('button',name='Start demo').click()
+    page.wait_for_function("typeof window.WebcamController === 'function'")
     assert page.evaluate("""async () => {
         let complete, stopped = false;
         navigator.mediaDevices.getUserMedia = () => new Promise(resolve => complete = resolve);
