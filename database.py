@@ -1,186 +1,243 @@
+"""Persistent data access and atomic validation; currency is integer paise."""
 import sqlite3
-import os
-from datetime import datetime, date
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
-DB_PATH = os.path.join(os.path.dirname(__file__), 'data', 'buspass.db')
+ROUTES = ('Route 101', 'City Express', 'Route 42')
+PASS_TYPES = ('Standard Pass', 'Monthly Commuter', 'Student Pass', 'Senior Pass', 'Unlimited Monthly')
+STATUSES = ('ACTIVE', 'SUSPENDED', 'EXPIRED')
+TZ = ZoneInfo('Asia/Kolkata')
 
-def get_db_connection():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+
+def today():
+    return datetime.now(TZ).date()
+
+
+@contextmanager
+def connection(path, write=False):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=15, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    return conn
+    conn.execute('PRAGMA foreign_keys=ON')
+    try:
+        if write:
+            conn.execute('BEGIN IMMEDIATE')
+        yield conn
+        if write:
+            conn.commit()
+    except BaseException:
+        if write:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-def init_db():
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Create passholders table
-    cursor.execute('''
+
+def init_db(path):
+    with connection(path) as conn:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.executescript('''
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','driver')),
+            route TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+        );
         CREATE TABLE IF NOT EXISTS passholders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            pass_id TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            pass_type TEXT NOT NULL DEFAULT 'Standard',
-            route TEXT NOT NULL DEFAULT 'All Routes',
-            expiry_date TEXT NOT NULL,
-            balance REAL DEFAULT 0.0,
-            rides_left INTEGER DEFAULT 0,
-            status TEXT DEFAULT 'ACTIVE',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    ''')
-    
-    # Create validation logs table
-    cursor.execute('''
+            id INTEGER PRIMARY KEY, pass_id TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+            pass_type TEXT NOT NULL, route TEXT NOT NULL, expiry_date TEXT NOT NULL,
+            balance_paise INTEGER NOT NULL CHECK(balance_paise>=0),
+            rides_left INTEGER NOT NULL CHECK(rides_left>=0), status TEXT NOT NULL
+                CHECK(status IN ('ACTIVE','SUSPENDED','EXPIRED')),
+            updated_at INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS biometrics (
+            holder_id INTEGER PRIMARY KEY REFERENCES passholders(id) ON DELETE CASCADE,
+            template BLOB NOT NULL, model_id TEXT NOT NULL, consent_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS validation_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            pass_id TEXT,
-            user_name TEXT,
-            status TEXT NOT NULL,
-            confidence REAL DEFAULT 0.0,
-            liveness_score REAL DEFAULT 0.0,
-            fare_deducted REAL DEFAULT 0.0,
-            route TEXT DEFAULT 'Route 101',
-            message TEXT
-        )
-    ''')
-    
-    conn.commit()
-    conn.close()
+            id INTEGER PRIMARY KEY, transaction_id TEXT UNIQUE NOT NULL,
+            request_id TEXT NOT NULL, operator_id INTEGER NOT NULL REFERENCES users(id),
+            timestamp INTEGER NOT NULL, pass_id TEXT NOT NULL, route TEXT NOT NULL,
+            status TEXT NOT NULL, fare_paise INTEGER NOT NULL CHECK(fare_paise>=0),
+            message TEXT NOT NULL, balance_after INTEGER, rides_after INTEGER,
+            UNIQUE(operator_id, request_id)
+        );
+        CREATE INDEX IF NOT EXISTS logs_pass_time ON validation_logs(pass_id,timestamp DESC);
+        CREATE INDEX IF NOT EXISTS logs_date ON validation_logs(timestamp DESC);
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id INTEGER PRIMARY KEY, operator_id INTEGER NOT NULL REFERENCES users(id),
+            timestamp INTEGER NOT NULL, action TEXT NOT NULL, pass_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL
+        );
+        ''')
 
-def get_all_passholders():
-    conn = get_db_connection()
-    passholders = conn.execute('SELECT * FROM passholders ORDER BY id DESC').fetchall()
-    conn.close()
-    return [dict(p) for p in passholders]
 
-def get_passholder_by_pass_id(pass_id):
-    conn = get_db_connection()
-    passholder = conn.execute('SELECT * FROM passholders WHERE pass_id = ?', (pass_id,)).fetchone()
-    conn.close()
-    return dict(passholder) if passholder else None
+def rate_allowed(path, bucket, limit, window):
+    now = int(time.time())
+    with connection(path, True) as conn:
+        row = conn.execute('SELECT * FROM rate_limits WHERE bucket=?', (bucket,)).fetchone()
+        if not row or row['window_start'] + window <= now:
+            conn.execute('INSERT INTO rate_limits VALUES (?,?,1) ON CONFLICT(bucket) DO UPDATE SET window_start=excluded.window_start,count=1', (bucket, now))
+            return True
+        if row['count'] >= limit:
+            return False
+        conn.execute('UPDATE rate_limits SET count=count+1 WHERE bucket=?', (bucket,))
+        return True
 
-def get_passholder_by_id(id):
-    conn = get_db_connection()
-    passholder = conn.execute('SELECT * FROM passholders WHERE id = ?', (id,)).fetchone()
-    conn.close()
-    return dict(passholder) if passholder else None
 
-def add_passholder(pass_id, name, pass_type, route, expiry_date, balance=20.0, rides_left=10, status='ACTIVE'):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute('''
-        INSERT INTO passholders (pass_id, name, pass_type, route, expiry_date, balance, rides_left, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (pass_id, name, pass_type, route, expiry_date, balance, rides_left, status))
-    new_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return new_id
+def create_user(path, username, password_hash, role, route):
+    with connection(path, True) as conn:
+        conn.execute('INSERT INTO users(username,password_hash,role,route) VALUES(?,?,?,?)', (username,password_hash,role,route))
 
-def update_passholder(id, name, pass_type, route, expiry_date, balance, rides_left, status):
-    conn = get_db_connection()
-    conn.execute('''
-        UPDATE passholders 
-        SET name = ?, pass_type = ?, route = ?, expiry_date = ?, balance = ?, rides_left = ?, status = ?
-        WHERE id = ?
-    ''', (name, pass_type, route, expiry_date, balance, rides_left, status, id))
-    conn.commit()
-    conn.close()
 
-def delete_passholder(id):
-    conn = get_db_connection()
-    passholder = get_passholder_by_id(id)
-    if passholder:
-        conn.execute('DELETE FROM passholders WHERE id = ?', (id,))
-        conn.commit()
-    conn.close()
-    return passholder
+def get_user(path, username=None, id=None):
+    with connection(path) as conn:
+        row = conn.execute('SELECT * FROM users WHERE '+('id=?' if id is not None else 'username=?'), (id if id is not None else username,)).fetchone()
+        return dict(row) if row else None
 
-def deduct_fare(pass_id, fare_amount=2.50):
-    conn = get_db_connection()
-    passholder = conn.execute('SELECT * FROM passholders WHERE pass_id = ?', (pass_id,)).fetchone()
-    if not passholder:
-        conn.close()
-        return False, "Passholder not found", 0.0
-    
-    current_balance = passholder['balance']
-    current_rides = passholder['rides_left']
-    pass_type = passholder['pass_type']
 
-    if pass_type == 'Unlimited Monthly':
-        conn.close()
-        return True, "Unlimited Pass Validated", 0.0
+def _audit(conn, actor, action, pass_id):
+    conn.execute('INSERT INTO audit_logs(operator_id,timestamp,action,pass_id) VALUES(?,?,?,?)', (actor,int(time.time()),action,pass_id))
 
-    if current_rides > 0:
-        conn.execute('UPDATE passholders SET rides_left = rides_left - 1 WHERE pass_id = ?', (pass_id,))
-        conn.commit()
-        conn.close()
-        return True, f"1 Ride Deducted ({current_rides - 1} left)", 0.0
 
-    if current_balance >= fare_amount:
-        new_balance = round(current_balance - fare_amount, 2)
-        conn.execute('UPDATE passholders SET balance = ? WHERE pass_id = ?', (new_balance, pass_id))
-        conn.commit()
-        conn.close()
-        return True, f"${fare_amount:.2f} Deducted (Balance: ${new_balance:.2f})", fare_amount
-    
-    conn.close()
-    return False, "Insufficient Balance / No Rides Left", 0.0
+def holder(path, pass_id):
+    with connection(path) as conn:
+        row = conn.execute('SELECT p.*, EXISTS(SELECT 1 FROM biometrics b WHERE b.holder_id=p.id) AS enrolled FROM passholders p WHERE pass_id=?',(pass_id,)).fetchone()
+        return dict(row) if row else None
 
-def add_validation_log(pass_id, user_name, status, confidence, liveness_score, fare_deducted=0.0, route='Route 101', message=''):
-    conn = get_db_connection()
-    conn.execute('''
-        INSERT INTO validation_logs (pass_id, user_name, status, confidence, liveness_score, fare_deducted, route, message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (pass_id, user_name, status, float(confidence), float(liveness_score), float(fare_deducted), route, message))
-    conn.commit()
-    conn.close()
 
-def get_validation_logs(limit=50):
-    conn = get_db_connection()
-    logs = conn.execute('SELECT * FROM validation_logs ORDER BY id DESC LIMIT ?', (limit,)).fetchall()
-    conn.close()
-    return [dict(l) for l in logs]
+def list_holders(path, limit=100, offset=0):
+    with connection(path) as conn:
+        return [dict(r) for r in conn.execute('SELECT p.*, EXISTS(SELECT 1 FROM biometrics b WHERE b.holder_id=p.id) AS enrolled FROM passholders p ORDER BY p.id DESC LIMIT ? OFFSET ?', (limit,offset))]
 
-def get_dashboard_stats():
-    conn = get_db_connection()
-    
-    total_validations_today = conn.execute(
-        "SELECT COUNT(*) FROM validation_logs WHERE DATE(timestamp) = DATE('now')"
-    ).fetchone()[0]
-    
-    valid_scans_today = conn.execute(
-        "SELECT COUNT(*) FROM validation_logs WHERE DATE(timestamp) = DATE('now') AND status = 'VALID'"
-    ).fetchone()[0]
-    
-    spoof_attempts_today = conn.execute(
-        "SELECT COUNT(*) FROM validation_logs WHERE DATE(timestamp) = DATE('now') AND status = 'SPOOF_DETECTED'"
-    ).fetchone()[0]
-    
-    duplicate_taps_today = conn.execute(
-        "SELECT COUNT(*) FROM validation_logs WHERE DATE(timestamp) = DATE('now') AND status = 'DUPLICATE_TAP'"
-    ).fetchone()[0]
 
-    revenue_today = conn.execute(
-        "SELECT SUM(fare_deducted) FROM validation_logs WHERE DATE(timestamp) = DATE('now')"
-    ).fetchone()[0] or 0.0
+def save_holder(path, values, actor, id=None):
+    now = int(time.time())
+    fields = ('name','pass_type','route','expiry_date','balance_paise','rides_left','status')
+    with connection(path, True) as conn:
+        if id is None:
+            if conn.execute("SELECT 1 FROM audit_logs WHERE pass_id=? AND action='DELETE_PASS_AND_TEMPLATE'", (values['pass_id'],)).fetchone():
+                raise ValueError('Deleted pass identifiers cannot be reused.')
+            conn.execute('INSERT INTO passholders(pass_id,name,pass_type,route,expiry_date,balance_paise,rides_left,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', (values['pass_id'],*(values[k] for k in fields),now))
+            pass_id=values['pass_id']
+            _audit(conn,actor,'CREATE_PASS',pass_id)
+        else:
+            old=conn.execute('SELECT * FROM passholders WHERE id=?',(id,)).fetchone()
+            if not old:
+                return None
+            pass_id=old['pass_id']
+            if old['version']!=values['version']:
+                raise ValueError('Pass changed since it was loaded. Refresh and try again.')
+            conn.execute('UPDATE passholders SET name=?,pass_type=?,route=?,expiry_date=?,balance_paise=?,rides_left=?,status=?,updated_at=?,version=version+1 WHERE id=?', (*(values[k] for k in fields),now,id))
+            _audit(conn,actor,'UPDATE_PASS',pass_id)
+    return holder(path,pass_id)
 
-    total_passholders = conn.execute("SELECT COUNT(*) FROM passholders").fetchone()[0]
-    active_passholders = conn.execute("SELECT COUNT(*) FROM passholders WHERE status = 'ACTIVE'").fetchone()[0]
 
-    conn.close()
+def delete_holder(path,id,actor):
+    with connection(path,True) as conn:
+        row=conn.execute('SELECT pass_id FROM passholders WHERE id=?',(id,)).fetchone()
+        if not row:
+            return False
+        _audit(conn,actor,'DELETE_PASS_AND_TEMPLATE',row['pass_id'])
+        conn.execute('DELETE FROM passholders WHERE id=?',(id,))
+        return True
 
-    success_rate = (valid_scans_today / total_validations_today * 100) if total_validations_today > 0 else 100.0
 
-    return {
-        "total_validations_today": total_validations_today,
-        "valid_scans_today": valid_scans_today,
-        "spoof_attempts_today": spoof_attempts_today,
-        "duplicate_taps_today": duplicate_taps_today,
-        "revenue_today": round(revenue_today, 2),
-        "success_rate": round(success_rate, 1),
-        "total_passholders": total_passholders,
-        "active_passholders": active_passholders
-    }
+def save_template(path,pass_id,template,model_id,actor):
+    with connection(path,True) as conn:
+        row=conn.execute('SELECT id FROM passholders WHERE pass_id=?',(pass_id,)).fetchone()
+        if not row:
+            return False
+        conn.execute('INSERT INTO biometrics VALUES(?,?,?,?) ON CONFLICT(holder_id) DO UPDATE SET template=excluded.template,model_id=excluded.model_id,consent_at=excluded.consent_at', (row['id'],template,model_id,int(time.time())))
+        _audit(conn,actor,'ENROLL_CONSENTED_TEMPLATE',pass_id)
+        return True
+
+
+def get_template(path,pass_id):
+    with connection(path) as conn:
+        row=conn.execute('SELECT b.* FROM biometrics b JOIN passholders p ON p.id=b.holder_id WHERE p.pass_id=?',(pass_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def revoke_template(path,pass_id,actor):
+    with connection(path,True) as conn:
+        result=conn.execute('DELETE FROM biometrics WHERE holder_id=(SELECT id FROM passholders WHERE pass_id=?)',(pass_id,))
+        if result.rowcount:
+            _audit(conn,actor,'REVOKE_TEMPLATE',pass_id)
+        return bool(result.rowcount)
+
+
+def eligibility(p,route):
+    if not p:
+        return 'NO_PASS','Pass not found.'
+    if p['status']=='EXPIRED' or p['expiry_date']<today().isoformat():
+        return 'EXPIRED','Pass has expired.'
+    if p['status']!='ACTIVE':
+        return 'SUSPENDED','Pass is not active.'
+    if p['route'] not in ('All Routes',route):
+        return 'UNAUTHORIZED_ROUTE','Pass is not authorized for this route.'
+    return 'ELIGIBLE','Pass is eligible; inspect the passenger’s proof before confirming.'
+
+
+def validate_ride(path,pass_id,operator,request_id,fare_paise=250, cooldown=30):
+    """Serialize eligibility, duplicate detection, debit and receipt recording."""
+    with connection(path,True) as conn:
+        previous=conn.execute('SELECT * FROM validation_logs WHERE operator_id=? AND request_id=?',(operator['id'],request_id)).fetchone()
+        if previous:
+            if previous['pass_id']!=pass_id or previous['route']!=operator['route']:
+                raise ValueError('Request ID already used for another validation.')
+            return {**dict(previous),'replayed':True}
+        now=int(time.time())
+        p=conn.execute('SELECT * FROM passholders WHERE pass_id=?',(pass_id,)).fetchone()
+        status,message=eligibility(p,operator['route'])
+        charged=0
+        can_view=p and p['route'] in ('All Routes',operator['route'])
+        balance=p['balance_paise'] if can_view else None
+        rides=p['rides_left'] if can_view else None
+        if status=='ELIGIBLE':
+            last=conn.execute("SELECT timestamp FROM validation_logs WHERE pass_id=? AND status='VALID' ORDER BY timestamp DESC LIMIT 1",(pass_id,)).fetchone()
+            if last and now-last['timestamp']<cooldown:
+                status,message='DUPLICATE_TAP','Recent successful validation; no fare deducted.'
+            elif p['pass_type']=='Unlimited Monthly':
+                status,message='VALID','Unlimited monthly pass validated.'
+            elif rides>0:
+                rides-=1
+                status,message='VALID','One prepaid ride deducted.'
+            elif balance>=fare_paise:
+                balance-=fare_paise
+                charged=fare_paise
+                status,message='VALID','Fare deducted.'
+            else:
+                status,message='INSUFFICIENT_BALANCE','Insufficient balance or rides.'
+            if status=='VALID':
+                conn.execute('UPDATE passholders SET balance_paise=?,rides_left=?,updated_at=?,version=version+1 WHERE id=?',(balance,rides,now,p['id']))
+        transaction_id=uuid.uuid4().hex
+        conn.execute('''INSERT INTO validation_logs(transaction_id,request_id,operator_id,timestamp,pass_id,route,status,fare_paise,message,balance_after,rides_after) VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (transaction_id,request_id,operator['id'],now,pass_id,operator['route'],status,charged,message,balance,rides))
+        row=conn.execute('SELECT * FROM validation_logs WHERE transaction_id=?',(transaction_id,)).fetchone()
+        return {**dict(row),'replayed':False}
+
+
+def logs(path,operator,limit=50,offset=0):
+    with connection(path) as conn:
+        if operator['role']=='admin':
+            rows=conn.execute('SELECT * FROM validation_logs ORDER BY id DESC LIMIT ? OFFSET ?',(limit,offset))
+        else:
+            rows=conn.execute('SELECT * FROM validation_logs WHERE operator_id=? ORDER BY id DESC LIMIT ? OFFSET ?',(operator['id'],limit,offset))
+        return [dict(r) for r in rows]
+
+
+def stats(path,operator):
+    start=int(datetime.combine(today(),datetime.min.time(),tzinfo=TZ).timestamp())
+    with connection(path) as conn:
+        where='timestamp>=?'
+        args=[start]
+        if operator['role']!='admin':
+            where+=' AND operator_id=?'; args.append(operator['id'])
+        row=conn.execute(f"SELECT COUNT(*) AS total, SUM(status='VALID') AS valid, SUM(status='DUPLICATE_TAP') AS duplicate, SUM(fare_paise) AS revenue FROM validation_logs WHERE {where}",args).fetchone()
+        return dict(total=row['total'],valid=row['valid'] or 0,duplicate=row['duplicate'] or 0,revenue_paise=row['revenue'] or 0)

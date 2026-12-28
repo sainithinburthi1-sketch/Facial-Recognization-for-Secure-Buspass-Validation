@@ -1,143 +1,106 @@
-# 🚌 Face Recognition System for Secure Bus Pass Validation
+# Secure Bus Pass Validator
 
-A secure, real-time facial recognition bus pass validation system built with **Flask**, **OpenCV (Local Binary Patterns Histograms - LBPH)**, **SQLite**, and **Browser-Based Webcam Capture**.
+A Flask and OpenCV portfolio prototype for staff-assisted bus-pass validation. It supports authenticated administrators and route-assigned drivers, passholder management, eligibility checks, atomic fare processing in Indian rupees, duplicate protection, receipts, and an optional **one-to-one** face comparison for consenting passengers.
 
-Includes **anti-spoofing fraud prevention**, **duplicate tap protection**, **automatic model training**, and a **dark-mode glassmorphic driver dashboard**.
+**Scope:** This is a research/demo application, not a certified identity, biometric, payment or public-transport system. Face comparison is disabled by default. It does not prove liveness and does not authorize or charge a passenger automatically. An authorized operator must inspect the physical pass and accepted proof and explicitly confirm the ride; the non-biometric workflow works independently.
 
----
-
-## 🌟 Key Features
-
-* **Real-Time Facial Recognition**:
-  * Powered by OpenCV's **LBPH (Local Binary Patterns Histograms)** face recognizer (`cv2.face.LBPHFaceRecognizer_create()`).
-  * Robust face detection via Haar Cascades (`haarcascade_frontalface_default.xml` & `haarcascade_eye.xml`).
-  * Automatic distance-to-confidence calculation for accurate identification.
-
-* **Browser-Based Webcam Capture**:
-  * Utilizes HTML5 `navigator.mediaDevices.getUserMedia` for video capture.
-  * Real-time canvas overlay rendering with glowing bounding boxes, face scanlines, and status badges.
-
-* **Fraud Prevention & Anti-Spoofing (Liveness Check)**:
-  * Evaluates micro-texture sharpness (Laplacian variance) and eye detection to detect photo prints or screen playback spoofing attempts.
-  * Rejects spoofing attacks with visual alerts and audio warning buzzers (`SPOOF_DETECTED`).
-
-* **Duplicate Tap Protection (Anti-Passback)**:
-  * 30-second cooldown timer per passholder preventing double validation or accidental double charging.
-
-* **Automatic Model Training**:
-  * Retrains the LBPH model (`trainer.yml`) automatically whenever a new passholder face dataset is enrolled or removed.
-
-* **Secure Bus Fare & Pass Verification**:
-  * Validates pass expiration dates, route authorization, pass type (Student, Senior, Monthly Commuter, Standard), and remaining balance/rides.
-  * Deducts fare automatically upon successful validation.
-
-* **Driver & Management Dashboard**:
-  * Ultra-sleek dark-mode glassmorphism interface.
-  * Real-time metrics (Validations Today, Success Rate %, Blocked Frauds, Total Revenue).
-  * Filterable validation logs history and complete Passholder CRUD directory.
-  * **Web Audio API Chime Synthesizer** providing instant audio feedback for valid, invalid, duplicate, and spoof events.
-
----
-
-## 📂 Project Architecture
-
-```
-Facial-Recognization-for-Secure-Buspass-Validation/
-├── app.py                 # Flask server application & REST API routes
-├── database.py            # SQLite database layer for passholders & validation logs
-├── face_engine.py         # OpenCV LBPH recognition, liveness fraud check, & auto-training
-├── seed_data.py           # Seed script for initial database, synthetic face dataset, & model training
-├── .gitignore             # Git ignore patterns
-├── README.md              # Project documentation
-├── data/                  # Storage directory
-│   ├── buspass.db         # SQLite database file
-│   ├── cascades/          # OpenCV Haar cascade XML files
-│   ├── faces/             # Passholder face datasets (organized by pass_id)
-│   └── models/            # Trained LBPH trainer.yml & labels.json
-├── static/
-│   ├── css/
-│   │   └── style.css      # Dark-mode glassmorphism CSS styles
-│   └── js/
-│       ├── webcam.js      # Camera streaming, canvas bounding box, & Web Audio API
-│       └── app.js         # Dashboard controller, modals, & API AJAX handler
-└── templates/
-    └── index.html         # Main SPA HTML dashboard template
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-* Python **3.8+**
-* Web browser with webcam access permissions (Chrome, Firefox, Edge, Safari)
-
-### 1. Install Dependencies
-
-Install the required Python packages:
+## Local setup (Python 3.12)
 
 ```bash
-pip install flask opencv-contrib-python numpy pillow
+python -m venv .venv
+# macOS/Linux:
+source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
 ```
 
-> **Note**: Make sure to install `opencv-contrib-python` (not plain `opencv-python`), as it contains the required `cv2.face` LBPH module.
+Generate a fresh secret locally with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Keep it private: configure `BUSPASS_SECRET_KEY` in the environment, never commit it. For **localhost only**, set `BUSPASS_LOCAL_HTTP=1` to allow HTTP cookies. Production must use HTTPS and must NOT set this flag. For example in PowerShell:
 
----
+```powershell
+$env:BUSPASS_SECRET_KEY = (python -c "import secrets; print(secrets.token_urlsafe(48))")
+$env:BUSPASS_LOCAL_HTTP = "1"
+$env:BUSPASS_DEMO_MODE = "1"
+```
 
-### 2. Seed Initial Data & Train Model
+For bash, use `export BUSPASS_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"; export BUSPASS_LOCAL_HTTP=1 BUSPASS_DEMO_MODE=1`.
 
-Run `seed_data.py` to create the SQLite database, download Haar cascades, generate initial sample passholders, and train the LBPH model:
+Create staff accounts and seed **fictional** demo data:
 
 ```bash
+python -m flask --app app create-user --username admin --role admin --route 'Route 101'
+python -m flask --app app create-user --username driver --role driver --route 'Route 101'
 python seed_data.py
-```
-
----
-
-### 3. Launch the Application
-
-Start the Flask server:
-
-```bash
 python app.py
 ```
 
-Open your browser and navigate to:
+Enter strong, unique passwords at the prompts. Open http://127.0.0.1:5000 and sign in. No default passwords are included. On Windows PowerShell the commands above also work; quoting is supported. `python -m flask --app app disable-user USERNAME` revokes an account, including existing sessions.
+
+Demo pass IDs: `DEMO-101` (prepaid rides), `DEMO-102` (unlimited monthly), `DEMO-103` (expired), `DEMO-104` (another route), `DEMO-105` (no balance). Demo mode uses a separate `instance/demo.sqlite3` database by default and never creates fake analytics or facial images. Seed refuses non-demo database names. For normal operation, unset demo mode and use a new `instance/buspass.sqlite3`; enroll real data only with appropriate governance and consent. Old `data/buspass.db` is deliberately not imported: it could contain synthetic or sensitive records.
+
+## Workflow
+
+1. Admin creates a unique pass with type, assigned route, expiry, balance and optional prepaid rides. Admin can edit, delete and revoke face templates. Driver cannot manage passenger records.
+2. Staff enters the presented pass ID and checks eligibility; the assigned route comes from the authenticated server-side account, not a request parameter.
+3. Optional consented face comparison checks the selected pass only; the camera starts on demand. Staff must manually inspect accepted proof even if comparison suggests a match.
+4. Staff checks the confirmation box and submits a ride. Within one SQLite transaction, the application verifies status, expiry, route, duplicate protection, available rides or balance, applies the debit, and inserts a receipt. Repeated UUID requests replay the original receipt, not another charge. Successful validation begins the 30-second cooldown. The default fare is ₹2.50 (250 paise); set `BUSPASS_FARE_PAISE` for the intended currency policy. `Unlimited Monthly` is unlimited; `Monthly Commuter` is explicitly prepaid/paid, not unlimited.
+5. Driver sees their own receipts and stats; admin sees all. Analytics reflect actual transactions rather than fabricated scores.
+
+## Optional face comparison (experimental)
+
+The old LBPH gallery, synthetic training data and heuristic anti-spoof claims have been removed. The optional engine uses OpenCV YuNet detection, SFace feature embeddings and cosine similarity. It rejects zero/multiple faces, insufficient image size, blur and poor exposure. Enrolling 3–5 samples creates one encrypted normalized embedding, rather than storing raw images or retraining a global identity model. Images are transient; never enable proxy request-body logging. The model is versioned by its file hashes, and changing a model requires re-enrollment.
+
+Provision appropriate trusted and license-compatible ONNX model files separately (OpenCV Zoo's YuNet face detection and SFace face recognition are the intended interfaces; verify the model licenses and versions before use). **The models are not bundled**. Set these environment variables together:
+
+| Variable | Purpose |
+|---|---|
+| `BUSPASS_FACE_DETECTOR` | Local path to compatible YuNet ONNX model |
+| `BUSPASS_FACE_RECOGNIZER` | Local path to compatible SFace ONNX model |
+| `BUSPASS_FACE_KEY` | Private Fernet key; generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
+| `BUSPASS_FACE_THRESHOLD` | Cosine threshold calibrated using representative consented samples; no default is assumed |
+
+A blank or partial configuration intentionally disables face endpoints. Invalid complete model configuration fails at startup. The key must be stored separately from the database and backed up securely. A lost/rotated key requires revoking old templates and enrolling again. A comparison score is **not a probability**; use it only as advisory evidence. This prototype has no validated presentation attack detection, replay protection for camera frames or field accuracy metrics. Never rely on it to deny access or assert fraud. Always offer a manual proof alternative.
+
+### Evaluate before enabling
+
+Create a private CSV with `split,left,right,same` columns; `split` must be `validation` or `test`, `same` is `1` for same identity and `0` otherwise. Paths are relative to the manifest. Use only freely consenting people, with different people across validation/test and separate captures within pairs. Include genuine and non-match pairs, varied lighting, poses, devices, demographics and accessibility needs. Keep the manifest and photos outside the repo. Run:
+
+```bash
+python evaluate_faces.py private/pairs.csv --detector /path/yunet.onnx --recognizer /path/sface.onnx --target-fmr 0.01
 ```
-http://127.0.0.1:5000
+
+The evaluator selects an empirical threshold **on validation only**, reports false match / non-match rates on the untouched test split, and reports quality-rejected pairs. These are conditional-on-quality metrics (not guarantees); evaluate sample sizes, confidence intervals, acquisition failure, demographics, latency, and separate spoof/replay datasets before any real deployment. No real-data accuracy has been measured by this repository.
+
+## Production-style packaging
+
+```bash
+python -m pytest -q
+node --check static/js/app.js
+node --check static/js/webcam.js
+# With configured secret + persistent database and HTTPS reverse proxy:
+gunicorn --bind 127.0.0.1:8000 --workers 1 --threads 4 'app:create_app()'
 ```
 
----
+`Dockerfile` contains a non-root Gunicorn container and health check. Build with `docker build -t buspass .`; provide a private environment file containing the secret and settings and mount a persistent writable volume at `/var/lib/buspass`. Run behind an HTTPS reverse proxy; do not expose the container's port directly to the public network. Use `docker run --rm -it --env-file /secure/path/buspass.env -v buspass-data:/var/lib/buspass buspass python -m flask --app app create-user ...` to create accounts interactively. Provision optional model files as read-only volumes at configured paths. `/healthz` reports database connectivity without revealing passenger information.
 
-## 📡 REST API Reference
+SQLite WAL plus a single write transaction is suitable for a single-host portfolio demo. A multi-bus deployment needs a managed PostgreSQL migration, per-device credentials, monitored queues, backups, load testing, reliability planning, and validated security/privacy controls. No hosting has been configured or publicly deployed by this repository.
 
-| Endpoint | Method | Description |
-| :--- | :--- | :--- |
-| `POST /api/validate_frame` | `POST` | Receives base64 video frame & route, runs liveness + LBPH recognition + pass check + fare deduction. |
-| `GET /api/stats` | `GET` | Fetches summary analytics for today (Validations, Success Rate %, Frauds, Revenue). |
-| `GET /api/passholders` | `GET` | Returns list of all enrolled bus passholders. |
-| `POST /api/passholders` | `POST` | Creates a new bus passholder record. |
-| `DELETE /api/passholders/<id>` | `DELETE` | Deletes a passholder and retrains the LBPH model. |
-| `POST /api/enroll_face` | `POST` | Saves camera face snapshots for a passholder and triggers automatic model training. |
-| `POST /api/train` | `POST` | Triggers manual LBPH model retraining across all face samples. |
-| `GET /api/logs` | `GET` | Retrieves recent validation logs with status filtering. |
+## API summary
 
----
+All `/api/` endpoints require staff sessions. POST/PUT/DELETE require a CSRF token. Admin-only: GET/POST `/api/passholders`, PUT/DELETE `/api/passholders/<id>`, POST `/api/enroll_face`, DELETE `/api/face/<pass_id>`, GET `/api/audit`. Both roles: POST `/api/check`, POST `/api/validate`, POST `/api/face/compare`, GET `/api/stats`, GET `/api/logs`. The former continuous `/api/validate_frame` and training endpoint are intentionally removed. Public `/login` and `/healthz` do not expose passenger records.
 
-## 🛡️ Security & Fraud Prevention Mechanics
+## Source layout
 
-1. **Liveness Check**:
-   - Calculates micro-texture sharpness ($Var(\text{Laplacian})$) and eye feature presence.
-   - Screen playbacks and printed photos typically exhibit blur or moiré patterns, triggering `SPOOF_DETECTED`.
-2. **Anti-Passback (Duplicate Tap)**:
-   - Tracks validation timestamps for each `pass_id`.
-   - Re-scanning within 30 seconds raises a `DUPLICATE_TAP` warning.
-3. **Route Authorization Check**:
-   - Compares the bus line's active route against the passholder's authorized route.
+- `app.py`: app factory, auth, roles, validation, APIs and secure response headers
+- `database.py`: SQLite data access, transactional ride receipts and audit log
+- `face_engine.py`: optional face embeddings, image quality gates and encrypted templates
+- `evaluate_faces.py`: offline evaluation and threshold calibration
+- `seed_data.py`: fictional records, separate demo database
+- `templates/`, `static/`: staff dashboards, camera preview and explicit confirmation
+- `tests/`, `.github/workflows/ci.yml`: regression tests and CI
+- `Dockerfile`, `requirements*.txt`: reproducible installation and deployment template
 
----
+## Privacy and known limitations
 
-## 📜 License
+See [SECURITY.md](SECURITY.md). No raw face images, runtime database, model binaries or keys belong in GitHub; earlier Git commits may still contain the original synthetic demo data and historical artifacts. Do not add real passenger data. The repository owner should review and remove any sensitive historical material if present. This upgrade intentionally does not rewrite shared Git history or remove local data.
 
-Distributed under the MIT License. See `LICENSE` for more details.
+MIT license; see [LICENSE](LICENSE).

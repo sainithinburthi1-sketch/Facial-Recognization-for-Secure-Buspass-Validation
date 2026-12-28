@@ -1,396 +1,319 @@
+"""Flask application factory. All operational routes require authenticated staff."""
+import hmac
 import os
-from flask import Flask, render_template, request, jsonify
-from datetime import datetime
-import database
-import face_engine
+import re
+import secrets
+import sqlite3
+import uuid
+from datetime import date, timedelta
+from functools import wraps
+from pathlib import Path
 
-app = Flask(__name__)
-app.config['SECRET_KEY'] = 'buspass-validation-secret-key-2026'
+import click
+from flask import Flask, g, jsonify, redirect, render_template, request, session, url_for
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
 
-# Initialize Database on Startup
-database.init_db()
+import database as db
+from face_engine import FaceEngine, FaceError
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+PASS_ID_PATTERN=re.compile(r'[A-Z0-9][A-Z0-9-]{2,31}\Z')
+USERNAME_PATTERN=re.compile(r'[a-zA-Z0-9_.-]{3,64}\Z')
+DUMMY_HASH=generate_password_hash(secrets.token_urlsafe(32))
 
-@app.route('/api/stats', methods=['GET'])
-def get_stats():
-    try:
-        stats = database.get_dashboard_stats()
-        return jsonify({"success": True, "data": stats})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
 
-@app.route('/api/passholders', methods=['GET'])
-def get_passholders():
-    try:
-        passholders = database.get_all_passholders()
-        return jsonify({"success": True, "data": passholders})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+def create_app(test_config=None):
+    app=Flask(__name__,instance_relative_config=True)
+    app.config.from_mapping(
+        SECRET_KEY=os.getenv('BUSPASS_SECRET_KEY'),
+        DATABASE=os.getenv('BUSPASS_DB',str(Path(app.instance_path)/('demo.sqlite3' if os.getenv('BUSPASS_DEMO_MODE')=='1' else 'buspass.sqlite3'))),
+        SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+        SESSION_COOKIE_SECURE=os.getenv('BUSPASS_LOCAL_HTTP')!='1',
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        MAX_CONTENT_LENGTH=11*1024*1024, FARE_PAISE=int(os.getenv('BUSPASS_FARE_PAISE','250')),
+        COOLDOWN=30, TESTING=False,
+        FACE_DETECTOR=os.getenv('BUSPASS_FACE_DETECTOR'), FACE_RECOGNIZER=os.getenv('BUSPASS_FACE_RECOGNIZER'),
+        FACE_KEY=os.getenv('BUSPASS_FACE_KEY'), FACE_THRESHOLD=os.getenv('BUSPASS_FACE_THRESHOLD'),
+        DEMO_MODE=os.getenv('BUSPASS_DEMO_MODE')=='1',
+    )
+    if test_config:
+        app.config.update(test_config)
+    if not isinstance(app.config['SECRET_KEY'],str) or len(app.config['SECRET_KEY'])<32:
+        raise RuntimeError('Set BUSPASS_SECRET_KEY to a new random secret of at least 32 characters.')
+    if not 1<=app.config['FARE_PAISE']<=100_000:
+        raise RuntimeError('BUSPASS_FARE_PAISE must be between 1 and 100000.')
+    db.init_db(app.config['DATABASE'])
+    engine=FaceEngine(app.config['FACE_DETECTOR'],app.config['FACE_RECOGNIZER'],app.config['FACE_KEY'],app.config['FACE_THRESHOLD'])
+    app.extensions['face_engine']=engine
+    path=lambda: app.config['DATABASE']
 
-@app.route('/api/passholders', methods=['POST'])
-def create_passholder():
-    try:
-        data = request.json or {}
-        name = data.get('name', '').strip()
-        pass_type = data.get('pass_type', 'Standard')
-        route = data.get('route', 'All Routes')
-        expiry_date = data.get('expiry_date', '2026-12-31')
-        balance = float(data.get('balance', 20.0))
-        rides_left = int(data.get('rides_left', 10))
-        
-        if not name:
-            return jsonify({"success": False, "error": "Name is required"}), 400
+    def fail(message,status=400):
+        return jsonify(success=False,error=message),status
 
-        # Auto-generate Pass ID if missing
-        import random
-        pass_id = data.get('pass_id', '').strip() or f"BP-{random.randint(1000, 9999)}"
+    def payload():
+        data=request.get_json(silent=True)
+        if not isinstance(data,dict):
+            raise ValueError('Request must contain a JSON object.')
+        return data
 
-        new_id = database.add_passholder(
-            pass_id=pass_id,
-            name=name,
-            pass_type=pass_type,
-            route=route,
-            expiry_date=expiry_date,
-            balance=balance,
-            rides_left=rides_left,
-            status='ACTIVE'
-        )
+    def csrf_token():
+        if 'csrf' not in session:
+            session['csrf']=secrets.token_urlsafe(32)
+        return session['csrf']
 
-        created = database.get_passholder_by_id(new_id)
-        return jsonify({"success": True, "data": created, "message": f"Passholder {name} registered with ID {pass_id}"})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    def valid_csrf():
+        provided=request.headers.get('X-CSRF-Token','') if request.path.startswith('/api/') else request.form.get('csrf','')
+        return bool(session.get('csrf')) and hmac.compare_digest(session['csrf'],provided)
 
-@app.route('/api/passholders/<int:id>', methods=['PUT'])
-def update_passholder(id):
-    try:
-        data = request.json or {}
-        passholder = database.get_passholder_by_id(id)
-        if not passholder:
-            return jsonify({"success": False, "error": "Passholder not found"}), 404
+    def staff(admin=False):
+        def decorate(fn):
+            @wraps(fn)
+            def wrapped(*args,**kwargs):
+                if not g.user:
+                    if request.path.startswith('/api/'):
+                        return fail('Authentication required.',401)
+                    return redirect(url_for('login'))
+                if admin and g.user['role']!='admin':
+                    return fail('Administrator access required.',403)
+                return fn(*args,**kwargs)
+            return wrapped
+        return decorate
 
-        database.update_passholder(
-            id=id,
-            name=data.get('name', passholder['name']),
-            pass_type=data.get('pass_type', passholder['pass_type']),
-            route=data.get('route', passholder['route']),
-            expiry_date=data.get('expiry_date', passholder['expiry_date']),
-            balance=float(data.get('balance', passholder['balance'])),
-            rides_left=int(data.get('rides_left', passholder['rides_left'])),
-            status=data.get('status', passholder['status'])
-        )
+    @app.before_request
+    def protect():
+        g.user=db.get_user(path(),id=session['user_id']) if isinstance(session.get('user_id'),int) else None
+        if g.user and not g.user['active']:
+            session.clear(); g.user=None
+        if request.path.startswith('/api/') and not g.user:
+            return fail('Authentication required.',401)
+        if request.method in ('POST','PUT','PATCH','DELETE') and not valid_csrf():
+            return fail('Invalid CSRF token. Reload the page.',403)
+        if request.path.startswith('/api/') and g.user:
+            limit=25 if request.path in ('/api/face/compare','/api/enroll_face') else 180
+            bucket=f"api:{g.user['id']}:{'face' if limit==25 else 'general'}"
+            if not db.rate_allowed(path(),bucket,limit,60):
+                return fail('Too many requests; wait and retry.',429)
 
-        updated = database.get_passholder_by_id(id)
-        return jsonify({"success": True, "data": updated})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    @app.after_request
+    def headers(response):
+        response.headers['Cache-Control']='no-store'
+        response.headers['X-Content-Type-Options']='nosniff'
+        response.headers['X-Frame-Options']='DENY'
+        response.headers['Referrer-Policy']='no-referrer'
+        response.headers['Permissions-Policy']='camera=(self), microphone=(), geolocation=()'
+        response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        if app.config['SESSION_COOKIE_SECURE']:
+            response.headers['Strict-Transport-Security']='max-age=31536000'
+        return response
 
-@app.route('/api/passholders/<int:id>', methods=['DELETE'])
-def delete_passholder(id):
-    try:
-        deleted = database.delete_passholder(id)
-        if not deleted:
-            return jsonify({"success": False, "error": "Passholder not found"}), 404
+    @app.errorhandler(ValueError)
+    def invalid(exc):
+        return fail(str(exc) if type(exc) in (ValueError,FaceError) else 'Invalid request.')
 
-        # Clean up face samples directory if exists
-        pass_id = deleted['pass_id']
-        face_dir = os.path.join(face_engine.FACES_DIR, pass_id)
-        if os.path.exists(face_dir):
-            import shutil
-            shutil.rmtree(face_dir, ignore_errors=True)
-            # Retrain model after deletion
-            face_engine.train_model()
+    @app.errorhandler(sqlite3.IntegrityError)
+    def conflict(exc):
+        app.logger.warning('Database constraint rejected a request.')
+        return fail('Duplicate identifier or invalid record.',409)
 
-        return jsonify({"success": True, "message": f"Passholder {deleted['name']} deleted successfully."})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    @app.errorhandler(HTTPException)
+    def http_error(exc):
+        return fail(exc.name,exc.code)
 
-@app.route('/api/enroll_face', methods=['POST'])
-def enroll_face():
-    """Receives camera snapshots for a passholder and triggers model training."""
-    try:
-        data = request.json or {}
-        pass_id = data.get('pass_id')
-        frames = data.get('frames', [])
+    @app.errorhandler(Exception)
+    def unexpected(exc):
+        app.logger.exception('Request failed')
+        return fail('An internal error occurred. Please retry.',500)
 
-        if not pass_id or not frames:
-            return jsonify({"success": False, "error": "pass_id and frames are required"}), 400
+    @app.route('/healthz')
+    def health():
+        with db.connection(path()) as conn:
+            conn.execute('SELECT 1').fetchone()
+        return jsonify(status='ok')
 
-        passholder = database.get_passholder_by_pass_id(pass_id)
-        if not passholder:
-            return jsonify({"success": False, "error": f"No passholder found with ID {pass_id}"}), 404
+    @app.route('/login',methods=['GET','POST'])
+    def login():
+        if request.method=='GET':
+            if g.user:
+                return redirect(url_for('index'))
+            return render_template('login.html',csrf=csrf_token(),error=None)
+        username=request.form.get('username','').strip().lower()
+        password=request.form.get('password','')
+        if not db.rate_allowed(path(),'login:global',120,300) or not db.rate_allowed(path(),'login:'+str(request.remote_addr),12,300):
+            return render_template('login.html',csrf=csrf_token(),error='Too many login attempts. Try again later.'),429
+        user=db.get_user(path(),username=username) if USERNAME_PATTERN.fullmatch(username) else None
+        valid=bool(password) and len(password)<=256 and check_password_hash(user['password_hash'] if user else DUMMY_HASH,password)
+        if not user or not user['active'] or not valid:
+            return render_template('login.html',csrf=csrf_token(),error='Invalid username or password.'),401
+        session.clear()
+        session['user_id']=user['id']
+        session.permanent=True
+        csrf_token()
+        return redirect(url_for('index'))
 
-        saved_count, msg = face_engine.save_face_samples(pass_id, frames)
-        return jsonify({
-            "success": True,
-            "samples_saved": saved_count,
-            "message": f"Enrolled {saved_count} face samples for {passholder['name']}. {msg}"
-        })
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    @app.post('/logout')
+    @staff()
+    def logout():
+        session.clear()
+        return redirect(url_for('login'))
 
-@app.route('/api/train', methods=['POST'])
-def trigger_training():
-    try:
-        success, msg = face_engine.train_model()
-        return jsonify({"success": success, "message": msg})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    @app.get('/')
+    @staff()
+    def index():
+        return render_template('index.html', user=g.user, csrf=csrf_token(),routes=db.ROUTES, pass_types=db.PASS_TYPES,statuses=db.STATUSES,face_available=engine.available,demo=app.config['DEMO_MODE'],fare_paise=app.config['FARE_PAISE'])
 
-@app.route('/api/validate_frame', methods=['POST'])
-def validate_frame():
-    """
-    Receives base64 video frame and current bus route from browser webcam.
-    Performs face recognition, liveness fraud check, pass verification, fare deduction.
-    """
-    try:
-        data = request.json or {}
-        image_b64 = data.get('image')
-        current_route = data.get('route', 'Route 101')
+    def pass_id(value):
+        if not isinstance(value,str) or not PASS_ID_PATTERN.fullmatch(value.strip().upper()):
+            raise ValueError('Pass ID must be 3–32 letters, digits or hyphens.')
+        return value.strip().upper()
 
-        if not image_b64:
-            return jsonify({"success": False, "error": "Image frame missing"}), 400
+    def bounded_int(value,label,maxval):
+        if type(value) is not int or not 0<=value<=maxval:
+            raise ValueError(f'{label} must be an integer from 0 to {maxval}.')
+        return value
 
-        # Step 1: Process frame via Face Engine
-        res = face_engine.process_frame(image_b64, route=current_route)
-        engine_status = res.get('status')
+    def normalize(data,creating):
+        name=data.get('name')
+        if not isinstance(name,str) or not 1<=len(name.strip())<=100 or any(ord(c)<32 for c in name):
+            raise ValueError('Name must contain 1–100 printable characters.')
+        kind=data.get('pass_type'); route=data.get('route'); status=data.get('status','ACTIVE')
+        if kind not in db.PASS_TYPES or route not in (*db.ROUTES,'All Routes') or status not in db.STATUSES:
+            raise ValueError('Invalid pass type, route or status.')
+        expiry=data.get('expiry_date')
+        if not isinstance(expiry,str):
+            raise ValueError('Expiry date is required.')
+        try:
+            expiry=date.fromisoformat(expiry).isoformat()
+        except ValueError:
+            raise ValueError('Expiry date must be a valid ISO date.') from None
+        values=dict(name=name.strip(),pass_type=kind,route=route,status=status,expiry_date=expiry,balance_paise=bounded_int(data.get('balance_paise'), 'Balance (paise)',100_000_000),rides_left=bounded_int(data.get('rides_left'),'Rides',100_000))
+        if creating:
+            values['pass_id']=pass_id(data.get('pass_id') or ('BP-'+uuid.uuid4().hex[:16].upper()))
+        else:
+            values['version']=bounded_int(data.get('version'),'Version',10**9)
+        return values
 
-        if engine_status in ['NO_FACE', 'MODEL_UNTRAINED']:
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": engine_status,
-                    "message": res.get('message'),
-                    "bbox": res.get('bbox', None)
-                }
-            })
+    @app.get('/api/passholders')
+    @staff(admin=True)
+    def list_passholders():
+        return jsonify(success=True,data=db.list_holders(path(),limit=100,offset=max(0,min(1_000_000,int(request.args.get('offset',0))))))
 
-        if engine_status == 'SPOOF_DETECTED':
-            database.add_validation_log(
-                pass_id="UNKNOWN",
-                user_name="Unverified",
-                status="SPOOF_DETECTED",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message=res.get('message')
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "SPOOF_DETECTED",
-                    "message": res.get('message'),
-                    "bbox": res.get('bbox'),
-                    "liveness_score": res.get('liveness_score'),
-                    "confidence": 0.0
-                }
-            })
+    @app.post('/api/passholders')
+    @staff(admin=True)
+    def create_passholder():
+        return jsonify(success=True,data=db.save_holder(path(),normalize(payload(),True),g.user['id'])),201
 
-        if engine_status == 'UNKNOWN_FACE':
-            database.add_validation_log(
-                pass_id="UNREGISTERED",
-                user_name="Unknown Person",
-                status="UNKNOWN_FACE",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message="Unregistered face presented."
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "UNKNOWN_FACE",
-                    "message": "Unregistered face detected.",
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.put('/api/passholders/<int:holder_id>')
+    @staff(admin=True)
+    def update_passholder(holder_id):
+        row=db.save_holder(path(),normalize(payload(),False),g.user['id'],holder_id)
+        return jsonify(success=True,data=row) if row else fail('Pass not found.',404)
 
-        if engine_status == 'DUPLICATE_TAP':
-            pass_id = res.get('pass_id')
-            passholder = database.get_passholder_by_pass_id(pass_id)
-            user_name = passholder['name'] if passholder else 'Unknown'
-            
-            database.add_validation_log(
-                pass_id=pass_id,
-                user_name=user_name,
-                status="DUPLICATE_TAP",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message=res.get('message')
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "DUPLICATE_TAP",
-                    "passholder": passholder,
-                    "message": res.get('message'),
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.delete('/api/passholders/<int:holder_id>')
+    @staff(admin=True)
+    def delete_passholder(holder_id):
+        return jsonify(success=True) if db.delete_holder(path(),holder_id,g.user['id']) else fail('Pass not found.',404)
 
-        # Step 2: Match Found -> Validate Pass Details & Balance
-        pass_id = res.get('pass_id')
-        passholder = database.get_passholder_by_pass_id(pass_id)
+    @app.post('/api/check')
+    @staff()
+    def check_pass():
+        p=db.holder(path(),pass_id(payload().get('pass_id')))
+        status,message=db.eligibility(p,g.user['route'])
+        allowed=p and p['route'] in ('All Routes',g.user['route'])
+        details={k:p[k] for k in ('name','pass_id','pass_type','route','expiry_date','balance_paise','rides_left','enrolled')} if allowed else None
+        return jsonify(success=True,status=status,message=message,passholder=details)
 
-        if not passholder:
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "NO_PASS",
-                    "message": f"Pass ID {pass_id} not registered in database.",
-                    "bbox": res.get('bbox')
-                }
-            })
+    @app.post('/api/validate')
+    @staff()
+    def validate():
+        data=payload(); identifier=pass_id(data.get('pass_id'))
+        if data.get('confirmed') is not True:
+            return fail('Staff must explicitly confirm that the physical proof was inspected.')
+        try:
+            req_id=str(uuid.UUID(data.get('request_id','')))
+        except (ValueError,AttributeError,TypeError):
+            return fail('A valid UUID request_id is required.')
+        result=db.validate_ride(path(),identifier,g.user,req_id,app.config['FARE_PAISE'],app.config['COOLDOWN'])
+        return jsonify(success=True,validation=result)
 
-        # Expiry Check
-        today_str = datetime.now().strftime('%Y-%m-%d')
-        if passholder['expiry_date'] < today_str or passholder['status'] == 'EXPIRED':
-            database.add_validation_log(
-                pass_id=pass_id,
-                user_name=passholder['name'],
-                status="EXPIRED",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message=f"Bus pass expired on {passholder['expiry_date']}"
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "EXPIRED",
-                    "passholder": passholder,
-                    "message": f"Pass expired on {passholder['expiry_date']}",
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.get('/api/stats')
+    @staff()
+    def stats():
+        return jsonify(success=True,data=db.stats(path(),g.user))
 
-        if passholder['status'] == 'SUSPENDED':
-            database.add_validation_log(
-                pass_id=pass_id,
-                user_name=passholder['name'],
-                status="SUSPENDED",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message="Pass is currently suspended."
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "SUSPENDED",
-                    "passholder": passholder,
-                    "message": "Pass status is SUSPENDED",
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.get('/api/logs')
+    @staff()
+    def logs():
+        limit=max(1,min(100,int(request.args.get('limit',50))))
+        offset=max(0,min(1_000_000,int(request.args.get('offset',0))))
+        return jsonify(success=True,data=db.logs(path(),g.user,limit,offset))
 
-        # Route Verification
-        if passholder['route'] not in ['All Routes', current_route]:
-            database.add_validation_log(
-                pass_id=pass_id,
-                user_name=passholder['name'],
-                status="UNAUTHORIZED_ROUTE",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message=f"Pass valid for '{passholder['route']}', not '{current_route}'"
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "UNAUTHORIZED_ROUTE",
-                    "passholder": passholder,
-                    "message": f"Route mismatch! Pass authorized for {passholder['route']}",
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.post('/api/enroll_face')
+    @staff(admin=True)
+    def enroll():
+        data=payload(); identifier=pass_id(data.get('pass_id'))
+        if data.get('consent') is not True:
+            return fail('Explicit passenger consent is required before enrollment.')
+        if not engine.available:
+            return fail('Face comparison is disabled; provision the models and encryption key first.',503)
+        if not db.holder(path(),identifier):
+            return fail('Pass not found.',404)
+        encrypted=engine.enroll(data.get('frames'))
+        if not db.save_template(path(),identifier,encrypted,engine.model_id,g.user['id']):
+            return fail('Pass not found.',404)
+        return jsonify(success=True,message='Encrypted face template stored. Raw images were not saved.')
 
-        # Fare Deduction
-        fare_amount = 2.50
-        deduct_ok, deduct_msg, fare_charged = database.deduct_fare(pass_id, fare_amount)
+    @app.delete('/api/face/<identifier>')
+    @staff(admin=True)
+    def revoke(identifier):
+        return jsonify(success=True,deleted=db.revoke_template(path(),pass_id(identifier),g.user['id']))
 
-        if not deduct_ok:
-            database.add_validation_log(
-                pass_id=pass_id,
-                user_name=passholder['name'],
-                status="INSUFFICIENT_BALANCE",
-                confidence=res.get('confidence', 0.0),
-                liveness_score=res.get('liveness_score', 0.0),
-                fare_deducted=0.0,
-                route=current_route,
-                message=deduct_msg
-            )
-            return jsonify({
-                "success": True,
-                "validation": {
-                    "status": "INSUFFICIENT_BALANCE",
-                    "passholder": passholder,
-                    "message": deduct_msg,
-                    "bbox": res.get('bbox'),
-                    "confidence": res.get('confidence'),
-                    "liveness_score": res.get('liveness_score')
-                }
-            })
+    @app.post('/api/face/compare')
+    @staff()
+    def compare():
+        data=payload(); identifier=pass_id(data.get('pass_id'))
+        if data.get('consent') is not True:
+            return fail('Passenger consent is required for camera comparison.')
+        if not engine.available:
+            return fail('Face comparison is disabled.',503)
+        if db.eligibility(db.holder(path(),identifier),g.user['route'])[0]!='ELIGIBLE':
+            return fail('Pass is not eligible for comparison.',403)
+        template=db.get_template(path(),identifier)
+        if not template:
+            return fail('No enrolled template; use the manual proof alternative.',404)
+        result=engine.compare(data.get('image'),template['template'],template['model_id'])
+        return jsonify(success=True,comparison=result)
 
-        # Success - Pass Validated
-        updated_passholder = database.get_passholder_by_pass_id(pass_id)
-        database.add_validation_log(
-            pass_id=pass_id,
-            user_name=passholder['name'],
-            status="VALID",
-            confidence=res.get('confidence', 0.0),
-            liveness_score=res.get('liveness_score', 0.0),
-            fare_deducted=fare_charged,
-            route=current_route,
-            message=deduct_msg
-        )
+    @app.get('/api/audit')
+    @staff(admin=True)
+    def audit():
+        with db.connection(path()) as conn:
+            rows=conn.execute('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').fetchall()
+            return jsonify(success=True,data=[dict(r) for r in rows])
 
-        return jsonify({
-            "success": True,
-            "validation": {
-                "status": "VALID",
-                "passholder": updated_passholder,
-                "message": deduct_msg,
-                "fare_deducted": fare_charged,
-                "bbox": res.get('bbox'),
-                "confidence": res.get('confidence'),
-                "liveness_score": res.get('liveness_score')
-            }
-        })
+    @app.cli.command('create-user')
+    @click.option('--username',prompt=True)
+    @click.option('--role',type=click.Choice(['admin','driver']),prompt=True)
+    @click.option('--route',type=click.Choice(db.ROUTES),prompt=True)
+    @click.password_option(confirmation_prompt=True)
+    def create_user(username,role,route,password):
+        username=username.strip().lower()
+        if not USERNAME_PATTERN.fullmatch(username) or not 12<=len(password)<=256:
+            raise click.ClickException('Use a 3–64 character username and password of 12–256 characters.')
+        try:
+            db.create_user(path(),username,generate_password_hash(password),role,route)
+        except sqlite3.IntegrityError:
+            raise click.ClickException('Username already exists.') from None
+        click.echo('Staff account created.')
 
-    except Exception as e:
-        print(f"Validation error: {e}")
-        return jsonify({"success": False, "error": str(e)}), 500
+    @app.cli.command('disable-user')
+    @click.argument('username')
+    def disable_user(username):
+        with db.connection(path(),True) as conn:
+            result=conn.execute('UPDATE users SET active=0 WHERE username=?',(username.lower(),))
+        click.echo('Account disabled.' if result.rowcount else 'No matching account.')
 
-@app.route('/api/logs', methods=['GET'])
-def get_logs():
-    try:
-        limit = int(request.args.get('limit', 50))
-        logs = database.get_validation_logs(limit)
-        return jsonify({"success": True, "data": logs})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    return app
 
-if __name__ == '__main__':
-    print("Starting Bus Pass Facial Recognition Validation Server...")
-    app.run(host='0.0.0.0', port=5000, debug=True)
+
+if __name__=='__main__':
+    create_app().run(host='127.0.0.1',port=5000,debug=False)

@@ -1,0 +1,157 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+import uuid
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+import database as db
+from app import create_app
+
+
+@pytest.fixture
+def app(tmp_path):
+    app=create_app({'TESTING':True,'SECRET_KEY':'test-secret-'*4,'DATABASE':str(tmp_path/'test.sqlite3'),'SESSION_COOKIE_SECURE':False,'FACE_DETECTOR':None,'FACE_RECOGNIZER':None,'FACE_KEY':None,'FACE_THRESHOLD':None})
+    for name,role,route in [('admin','admin','Route 101'),('driver','driver','Route 101'),('other','driver','City Express')]:
+        db.create_user(app.config['DATABASE'],name,generate_password_hash('test-password-long'),role,route)
+    return app
+
+
+def login(app,name='admin'):
+    c=app.test_client()
+    assert c.get('/login').status_code==200
+    with c.session_transaction() as s: csrf=s['csrf']
+    response=c.post('/login',data={'username':name,'password':'test-password-long','csrf':csrf})
+    assert response.status_code==302
+    with c.session_transaction() as s: csrf=s['csrf']
+    return c,{'X-CSRF-Token':csrf}
+
+
+def record(**overrides):
+    return dict(pass_id='TEST-101',name='Test rider',pass_type='Standard Pass',route='Route 101',expiry_date=(db.today()+timedelta(days=30)).isoformat(),balance_paise=1000,rides_left=0,status='ACTIVE',**{}) | overrides
+
+
+def create_holder(c,h,**overrides):
+    r=c.post('/api/passholders',json=record(**overrides),headers=h)
+    assert r.status_code==201,r.json
+    return r.json['data']
+
+
+def validate(c,h,pid='TEST-101',request_id=None,**extra):
+    r=c.post('/api/validate',json={'pass_id':pid,'request_id':request_id or str(uuid.uuid4()),'confirmed':True}|extra,headers=h)
+    assert r.status_code==200,r.json
+    return r.json['validation']
+
+
+def test_auth_and_csrf(app):
+    c=app.test_client()
+    assert c.get('/').status_code==302
+    assert c.get('/api/passholders').status_code==401
+    assert c.post('/api/validate',json={}).status_code==401
+    c,h=login(app)
+    assert c.post('/api/passholders',json=record()).status_code==403
+    assert c.get('/').status_code==200
+    assert 'default-src' in c.get('/').headers['Content-Security-Policy']
+    assert c.get('/healthz').json=={'status':'ok'}
+    assert c.post('/logout',data={'csrf':h['X-CSRF-Token']}).status_code==302
+    assert c.get('/api/stats').status_code==401
+
+
+def test_driver_permissions_and_route(app):
+    a,h=login(app);p=create_holder(a,h)
+    c,d=login(app,'other')
+    assert c.get('/api/passholders').status_code==403
+    assert c.delete(f"/api/passholders/{p['id']}",headers=d).status_code==403
+    assert c.post('/api/enroll_face',json={},headers=d).status_code==403
+    check=c.post('/api/check',json={'pass_id':p['pass_id']},headers=d).json
+    assert check['status']=='UNAUTHORIZED_ROUTE' and check['passholder'] is None
+    # A route submitted by the browser cannot override the assigned route.
+    denied=validate(c,d,route='Route 101')
+    assert denied['status']=='UNAUTHORIZED_ROUTE' and denied['balance_after'] is None and denied['rides_after'] is None
+    assert db.holder(app.config['DATABASE'],'TEST-101')['balance_paise']==1000
+
+
+@pytest.mark.parametrize('change',[{'pass_id':'../escape'},{'balance_paise':-1},{'rides_left':-1},{'expiry_date':'not a date'},{'status':'anything'},{'pass_type':'anything'},{'route':'anything'},{'name':''},{'balance_paise':True}])
+def test_invalid_registration(app,change):
+    c,h=login(app)
+    assert c.post('/api/passholders',json=record(**change),headers=h).status_code==400
+
+
+def test_duplicate_and_idempotent_receipt(app):
+    c,h=login(app);create_holder(c,h)
+    d,dh=login(app,'driver');key=str(uuid.uuid4())
+    x=validate(d,dh,request_id=key)
+    assert x['status']=='VALID' and x['fare_paise']==250 and x['balance_after']==750
+    y=validate(d,dh,request_id=key)
+    assert y['replayed'] and y['transaction_id']==x['transaction_id']
+    z=validate(d,dh)
+    assert z['status']=='DUPLICATE_TAP' and z['fare_paise']==0
+    assert db.holder(app.config['DATABASE'],'TEST-101')['balance_paise']==750
+    assert len(d.get('/api/logs').json['data'])==2
+    assert c.get('/api/stats').json['data']['revenue_paise']==250
+
+
+def test_failed_attempt_does_not_trigger_cooldown(app):
+    c,h=login(app);p=create_holder(c,h,balance_paise=0)
+    assert validate(c,h)['status']=='INSUFFICIENT_BALANCE'
+    assert c.put(f"/api/passholders/{p['id']}",json=record(balance_paise=1000,version=p['version']),headers=h).status_code==200
+    assert validate(c,h)['status']=='VALID'
+
+
+@pytest.mark.parametrize('kind,rides,balance,expected', [('Unlimited Monthly',0,0,0),('Student Pass',1,0,0),('Standard Pass',0,1000,250)])
+def test_fare_rules(app,kind,rides,balance,expected):
+    c,h=login(app);create_holder(c,h,pass_type=kind,rides_left=rides,balance_paise=balance)
+    x=validate(c,h)
+    assert x['status']=='VALID' and x['fare_paise']==expected and x['rides_after']==0
+
+
+def test_expired_suspended_and_unconfirmed(app):
+    c,h=login(app);create_holder(c,h,status='SUSPENDED');create_holder(c,h,pass_id='TEST-102',expiry_date=(db.today()-timedelta(days=1)).isoformat())
+    assert validate(c,h)['status']=='SUSPENDED'
+    assert validate(c,h,'TEST-102')['status']=='EXPIRED'
+    assert c.post('/api/validate',json={'pass_id':'TEST-101','confirmed':False},headers=h).status_code==400
+
+
+def test_concurrent_requests(app):
+    c,h=login(app);create_holder(c,h,rides_left=1,balance_paise=0)
+    path=app.config['DATABASE'];operator=db.get_user(path,username='driver')
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:db.validate_ride(path,'TEST-101',operator,str(uuid.uuid4())),range(8)))
+    assert sum(r['status']=='VALID' for r in results)==1
+    assert sum(r['status']=='DUPLICATE_TAP' for r in results)==7
+    assert db.holder(path,'TEST-101')['rides_left']==0
+
+
+def test_stale_admin_edit_rejected(app):
+    c,h=login(app);p=create_holder(c,h)
+    validate(c,h)
+    r=c.put(f"/api/passholders/{p['id']}",json=record(version=p['version']),headers=h)
+    assert r.status_code==400
+    assert db.holder(app.config['DATABASE'],'TEST-101')['balance_paise']==750
+
+
+def test_biometric_disabled_and_consent(app):
+    c,h=login(app);create_holder(c,h)
+    assert c.post('/api/enroll_face',json={'pass_id':'TEST-101','consent':False},headers=h).status_code==400
+    assert c.post('/api/enroll_face',json={'pass_id':'TEST-101','consent':True,'frames':[]},headers=h).status_code==503
+    assert c.post('/api/face/compare',json={'pass_id':'TEST-101','consent':True},headers=h).status_code==503
+    # Removed unsafe automatic scanning endpoint must not debit.
+    assert c.post('/api/validate_frame',json={'image':'foo'},headers=h).status_code==404
+
+
+def test_template_revocation_and_deletion(app):
+    c,h=login(app);p=create_holder(c,h);path=app.config['DATABASE'];actor=db.get_user(path,username='admin')['id']
+    assert db.save_template(path,'TEST-101',b'encrypted-placeholder','fake-model-id',actor)
+    assert c.delete('/api/face/TEST-101',headers=h).json['deleted']
+    assert db.get_template(path,'TEST-101') is None
+    db.save_template(path,'TEST-101',b'encrypted-placeholder','fake-model-id',actor)
+    assert c.delete(f"/api/passholders/{p['id']}",headers=h).status_code==200
+    assert db.get_template(path,'TEST-101') is None
+    assert len(c.get('/api/audit').json['data'])>=4
+
+
+def test_empty_stats_and_log_isolation(app):
+    a,h=login(app);assert a.get('/api/stats').json['data']==dict(total=0,valid=0,duplicate=0,revenue_paise=0)
+    create_holder(a,h);validate(a,h)
+    c,h2=login(app,'driver')
+    assert c.get('/api/logs').json['data']==[]
