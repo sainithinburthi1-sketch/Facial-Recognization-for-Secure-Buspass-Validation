@@ -53,3 +53,12 @@ def test_public_requires_demo_and_no_face(tmp_path):
     with pytest.raises(RuntimeError,match='Public demo'): create_app(cfg)
     cfg.update(DEMO_MODE=True,FACE_KEY='configured')
     with pytest.raises(RuntimeError,match='Public demo'): create_app(cfg)
+
+
+def test_demo_has_no_admin_registration(tmp_path):
+    app = make_app(tmp_path)
+    c = app.test_client()
+    assert b'/portal/admin/login' not in c.get('/login').data
+    assert c.get('/admin/login').status_code == 404
+    app.config['PORTAL_READY'] = True
+    assert b'/portal/admin/login' in c.get('/login').data

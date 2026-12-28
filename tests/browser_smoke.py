@@ -170,3 +170,19 @@ def test_cancel_pending_camera(server,browser):
         complete({getTracks: () => [{stop: () => stopped = true}]});
         return !(await started) && stopped && !camera.stream;
     }""")
+
+
+def test_admin_login_opens_registration(server,browser):
+    page = browser.new_page(viewport={'width':390,'height':844})
+    page.goto(server())
+    page.get_by_role('link',name='Admin sign in · Add passengers').click()
+    page.locator('#username').fill('admin')
+    page.locator('#password').fill('test-password-long')
+    page.get_by_role('button',name='Sign in to add a passenger').click()
+    expect(page.locator('#formTitle')).to_have_text('Add new passenger')
+    expect(page.locator('#regName')).to_be_focused()
+    page.locator('#regName').fill('New fictional passenger')
+    page.locator('#regExpiry').fill((db.today()+timedelta(days=30)).isoformat())
+    page.get_by_role('button',name='Save pass').click()
+    expect(page.locator('#holderRows')).to_contain_text('New fictional passenger')
+    expect(page.locator('#adminMessage')).to_contain_text(page.locator('#holderRows td').first.inner_text())

@@ -1,9 +1,52 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Secure Pass Validator — Sign in</title><link rel="stylesheet" href="{{ url_for('static',filename='css/style.css') }}"></head>
-<body class="login-page"><main class="glass-card login-card"><div class="header-brand"><div class="brand-icon">🚌</div><div class="brand-title"><h1>Secure Pass Validator</h1><p>Bus pass services</p></div></div>{% if public_demo %}<h2>Registered users</h2>
-{% if config.PORTAL_READY %}
-<a class="btn-primary" href="/portal/login">Admin and conductor sign in</a>
-<a class="btn-secondary" href="/portal/passenger">Passenger · My bus pass</a>
-{% else %}<p class="muted">Admin, conductor and passenger sign-in will open once the private database is connected.</p>{% endif %}
-<h2>Try the public demo</h2>{% else %}<h2>Admin and conductor sign in</h2>{% endif %}
-{% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
- {% if public_demo %}<p class="muted">Start a private 30-minute sandbox with fictional passes and simulated fares. No account, face images or real payment information needed.</p><form method="post" action="{{ url_for('start_demo') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn-primary" type="submit">Start demo</button></form>{% else %}<form method="post" action="{{ url_for('login') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="form-group"><label for="username">Username</label><input class="form-control" name="username" id="username" maxlength="64" autocomplete="username" required></div><div class="form-group"><label for="password">Password</label><input class="form-control" type="password" name="password" id="password" autocomplete="current-password" maxlength="256" required></div><button class="btn-primary" type="submit">Sign in</button></form><p class="muted">Staff accounts are created by the system administrator.</p><a class="btn-secondary" href="{{ url_for('passenger') }}">Passenger sign in</a>{% endif %}</main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ 'Admin sign in' if admin_only else 'Sign in' }} · Secure Pass Validator</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/style.css') }}">
+</head>
+<body class="login-page">
+<main class="glass-card login-card">
+  <div class="header-brand">
+    <div class="brand-icon" aria-hidden="true">🚌</div>
+    <div class="brand-title"><h1>Secure Pass Validator</h1><p>Bus pass services</p></div>
+  </div>
+  {% if public_demo %}
+    <h2>Registered users</h2>
+    {% if config.PORTAL_READY %}
+      <a class="btn-primary" href="/portal/admin/login">Admin sign in · Add passengers</a>
+      <a class="btn-secondary" href="/portal/login">Staff sign in</a>
+      <a class="btn-secondary" href="/portal/passenger">Passenger · My bus pass</a>
+    {% else %}
+      <p class="muted">Admin, conductor and passenger sign-in will open once the private database is connected.</p>
+    {% endif %}
+    <h2>Try the public demo</h2>
+    <p class="muted">Explore fictional passes and simulated fares in a private 30-minute session.</p>
+  {% elif admin_only %}
+    <h2>Admin sign in</h2>
+    <p class="muted">Sign in with your administrator account to add a passenger and issue a bus pass.</p>
+  {% else %}
+    <a class="btn-primary" href="{{ url_for('admin_login') }}">Admin sign in · Add passengers</a>
+    <h2>Staff sign in</h2>
+  {% endif %}
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" class="stack" action="{{ url_for('start_demo' if public_demo else ('admin_login' if admin_only else 'login')) }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if public_demo %}
+      <button class="btn-primary" type="submit">Start demo</button>
+    {% else %}
+      <label for="username">Username</label>
+      <input class="form-control" name="username" id="username" maxlength="64" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input class="form-control" type="password" name="password" id="password" autocomplete="current-password" maxlength="256" required>
+      <button class="btn-primary" type="submit">{{ 'Sign in to add a passenger' if admin_only else 'Sign in' }}</button>
+    {% endif %}
+  </form>
+  {% if not public_demo %}
+    {% if admin_only %}<a class="btn-secondary" href="{{ url_for('login') }}">Back to staff sign in</a>{% endif %}
+    <a class="btn-secondary" href="{{ url_for('passenger') }}">Passenger sign in</a>
+  {% endif %}
+</main>
+</body>
+</html>

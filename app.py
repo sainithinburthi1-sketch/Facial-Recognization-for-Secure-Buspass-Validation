@@ -145,27 +145,41 @@ def create_app(test_config=None):
             conn.execute('SELECT 1').fetchone()
         return jsonify(status='ok')
 
-    @app.route('/login',methods=['GET','POST'])
+    @app.route('/admin/login', methods=['GET', 'POST'])
+    def admin_login():
+        if public:
+            return fail('Admin sign-in is unavailable in the public demo.', 404)
+        return staff_sign_in(admin_only=True)
+
+    @app.route('/login', methods=['GET', 'POST'])
     def login():
-        if request.method=='GET':
-            if g.user:
-                return redirect(url_for('index'))
-            return render_template('login.html',csrf=csrf_token(),error=None,public_demo=public)
+        return staff_sign_in(admin_only=False)
+
+    def staff_sign_in(admin_only):
+        def page(error=None, status=200):
+            return render_template('login.html', csrf=csrf_token(), error=error,
+                                   public_demo=public, admin_only=admin_only), status
+
+        destination = url_for('index', _anchor='add-passenger') if admin_only else url_for('index')
+        if request.method == 'GET':
+            if g.user and (not admin_only or g.user['role'] == 'admin'):
+                return redirect(destination)
+            return page()
         if public:
             return fail('Staff login is disabled in this public sandbox.',403)
         username=request.form.get('username','').strip().lower()
         password=request.form.get('password','')
         if not db.rate_allowed(path(),'login:global',120,300) or not db.rate_allowed(path(),'login:'+str(request.remote_addr),12,300):
-            return render_template('login.html',csrf=csrf_token(),error='Too many login attempts. Try again later.'),429
+            return page('Too many login attempts. Try again later.', 429)
         user=db.get_user(path(),username=username) if USERNAME_PATTERN.fullmatch(username) else None
         valid=bool(password) and len(password)<=256 and check_password_hash(user['password_hash'] if user else DUMMY_HASH,password)
-        if not user or not user['active'] or not valid:
-            return render_template('login.html',csrf=csrf_token(),error='Invalid username or password.'),401
+        if not user or not user['active'] or not valid or (admin_only and user['role'] != 'admin'):
+            return page('Invalid username or password.', 401)
         session.clear()
         session['user_id']=user['id']
         session.permanent=True
         csrf_token()
-        return redirect(url_for('index'))
+        return redirect(destination)
 
     @app.post('/demo/start')
     def start_demo():

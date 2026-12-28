@@ -241,3 +241,26 @@ def test_private_passholder_search(app):
     driver,dh = login(app,'driver')
     assert driver.post(url,json={'query':'one'},headers=dh).status_code == 403
     assert c.post('/logout',data={'csrf':'é'}).status_code == 403
+
+
+def test_admin_registration_login(app):
+    c = app.test_client()
+    url = '/admin/login'
+    assert b'/admin/login' in c.get('/login').data
+    assert b'action="/portal/admin/login"' in c.get(url, environ_overrides={'SCRIPT_NAME':'/portal'}).data
+    with c.session_transaction() as session:
+        token = session['csrf']
+    data = dict(username='admin', password='test-password-long')
+    assert c.post(url, data=data).status_code == 403
+    data['csrf'] = token
+    for change in (dict(username='driver'), dict(password='incorrect')):
+        response = c.post(url, data=data | change)
+        assert response.status_code == 401
+        assert b'action="/admin/login"' in response.data
+        assert c.get('/api/passholders').status_code == 401
+    assert c.post(url, data=data).location == '/#add-passenger'
+    assert c.get(url).location == '/#add-passenger'
+    with c.session_transaction() as session:
+        assert session['csrf'] != token
+        headers = {'X-CSRF-Token':session['csrf']}
+    create_holder(c, headers)
