@@ -10,3 +10,5 @@ data
 *.onnx
 *.pem
 *.key
+private
+private_models

@@ -16,6 +16,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import database as db
 from face_engine import FaceEngine, FaceError
+from demo_data import DEMO_IDS
+from public_demo import PublicSandbox
 
 PASS_ID_PATTERN=re.compile(r'[A-Z0-9][A-Z0-9-]{2,31}\Z')
 USERNAME_PATTERN=re.compile(r'[a-zA-Z0-9_.-]{3,64}\Z')
@@ -35,6 +37,7 @@ def create_app(test_config=None):
         FACE_DETECTOR=os.getenv('BUSPASS_FACE_DETECTOR'), FACE_RECOGNIZER=os.getenv('BUSPASS_FACE_RECOGNIZER'),
         FACE_KEY=os.getenv('BUSPASS_FACE_KEY'), FACE_THRESHOLD=os.getenv('BUSPASS_FACE_THRESHOLD'),
         DEMO_MODE=os.getenv('BUSPASS_DEMO_MODE')=='1',
+        PUBLIC_DEMO=os.getenv('BUSPASS_PUBLIC_DEMO')=='1',
     )
     if test_config:
         app.config.update(test_config)
@@ -42,10 +45,15 @@ def create_app(test_config=None):
         raise RuntimeError('Set BUSPASS_SECRET_KEY to a new random secret of at least 32 characters.')
     if not 1<=app.config['FARE_PAISE']<=100_000:
         raise RuntimeError('BUSPASS_FARE_PAISE must be between 1 and 100000.')
+    public=app.config['PUBLIC_DEMO']
+    if public and (not app.config['DEMO_MODE'] or Path(app.config['DATABASE']).name!='demo.sqlite3'
+                   or any(app.config[k] is not None for k in ('FACE_DETECTOR','FACE_RECOGNIZER','FACE_KEY','FACE_THRESHOLD'))):
+        raise RuntimeError('Public demo requires demo mode, demo.sqlite3 and no face configuration.')
     db.init_db(app.config['DATABASE'])
+    sandbox=PublicSandbox(Path(app.config['DATABASE']).parent/'sandboxes') if public else None
     engine=FaceEngine(app.config['FACE_DETECTOR'],app.config['FACE_RECOGNIZER'],app.config['FACE_KEY'],app.config['FACE_THRESHOLD'])
     app.extensions['face_engine']=engine
-    path=lambda: app.config['DATABASE']
+    path=lambda: g.demo_path if public and getattr(g,'demo_path',None) else app.config['DATABASE']
 
     def fail(message,status=400):
         return jsonify(success=False,error=message),status
@@ -81,7 +89,12 @@ def create_app(test_config=None):
 
     @app.before_request
     def protect():
-        g.user=db.get_user(path(),id=session['user_id']) if isinstance(session.get('user_id'),int) else None
+        g.demo_path=sandbox.resolve(session.get('demo_token')) if public else None
+        if public and not g.demo_path:
+            if 'demo_token' in session: session.clear()
+            g.user=None
+        else:
+            g.user=db.get_user(path(),id=session['user_id']) if isinstance(session.get('user_id'),int) else None
         if g.user and not g.user['active']:
             session.clear(); g.user=None
         if request.path.startswith('/api/') and not g.user:
@@ -135,7 +148,9 @@ def create_app(test_config=None):
         if request.method=='GET':
             if g.user:
                 return redirect(url_for('index'))
-            return render_template('login.html',csrf=csrf_token(),error=None)
+            return render_template('login.html',csrf=csrf_token(),error=None,public_demo=public)
+        if public:
+            return fail('Staff login is disabled in this public sandbox.',403)
         username=request.form.get('username','').strip().lower()
         password=request.form.get('password','')
         if not db.rate_allowed(path(),'login:global',120,300) or not db.rate_allowed(path(),'login:'+str(request.remote_addr),12,300):
@@ -150,6 +165,22 @@ def create_app(test_config=None):
         csrf_token()
         return redirect(url_for('index'))
 
+    @app.post('/demo/start')
+    def start_demo():
+        if not public:
+            return fail('Public sandbox is disabled.',404)
+        if not db.rate_allowed(app.config['DATABASE'],'demo-start',80,300):
+            return render_template('login.html',csrf=csrf_token(),error='Demo busy. Try again later.',public_demo=True),429
+        token=sandbox.create()
+        if token is None:
+            return render_template('login.html',csrf=csrf_token(),error='All demo sessions are occupied. Try again later.',public_demo=True),503
+        session.clear()
+        session['demo_token']=token
+        session['user_id']=1
+        session.permanent=True
+        csrf_token()
+        return redirect(url_for('index'))
+
     @app.post('/logout')
     @staff()
     def logout():
@@ -159,12 +190,15 @@ def create_app(test_config=None):
     @app.get('/')
     @staff()
     def index():
-        return render_template('index.html', user=g.user, csrf=csrf_token(),routes=db.ROUTES, pass_types=db.PASS_TYPES,statuses=db.STATUSES,face_available=engine.available,demo=app.config['DEMO_MODE'],fare_paise=app.config['FARE_PAISE'])
+        return render_template('index.html', user=g.user, csrf=csrf_token(),routes=db.ROUTES, pass_types=db.PASS_TYPES,statuses=db.STATUSES,face_available=engine.available,demo=app.config['DEMO_MODE'],public_demo=public,fare_paise=app.config['FARE_PAISE'])
 
     def pass_id(value):
         if not isinstance(value,str) or not PASS_ID_PATTERN.fullmatch(value.strip().upper()):
             raise ValueError('Pass ID must be 3–32 letters, digits or hyphens.')
-        return value.strip().upper()
+        identifier=value.strip().upper()
+        if public and identifier not in DEMO_IDS:
+            raise ValueError('Use one of the fictional pass IDs shown in the public demo.')
+        return identifier
 
     def bounded_int(value,label,maxval):
         if type(value) is not int or not 0<=value<=maxval:
@@ -296,6 +330,7 @@ def create_app(test_config=None):
     @click.option('--route',type=click.Choice(db.ROUTES),prompt=True)
     @click.password_option(confirmation_prompt=True)
     def create_user(username,role,route,password):
+        if public: raise click.ClickException('Staff accounts are unavailable in public demo mode.')
         username=username.strip().lower()
         if not USERNAME_PATTERN.fullmatch(username) or not 12<=len(password)<=256:
             raise click.ClickException('Use a 3–64 character username and password of 12–256 characters.')

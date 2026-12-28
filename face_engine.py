@@ -55,8 +55,22 @@ class FaceEngine:
             raise FaceError('Invalid camera frame.') from exc
         frame=cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR)
         with self.lock:
-            self.detector.setInputSize((frame.shape[1],frame.shape[0]))
-            _,faces=self.detector.detect(frame)
+            # Fixed-size YuNet input is compatible with the verified 2023mar
+            # model. Letterbox rather than stretching; map landmarks back.
+            height,width=frame.shape[:2]
+            scale=min(320/width,320/height)
+            rw,rh=max(1,round(width*scale)),max(1,round(height*scale))
+            pad_x,pad_y=(320-rw)//2,(320-rh)//2
+            detect_frame=np.zeros((320,320,3),dtype=np.uint8)
+            detect_frame[pad_y:pad_y+rh,pad_x:pad_x+rw]=cv2.resize(frame,(rw,rh))
+            self.detector.setInputSize((320,320))
+            _,faces=self.detector.detect(detect_frame)
+            if faces is not None and len(faces):
+                faces=faces.copy()
+                faces[:,[0,4,6,8,10,12]]=(faces[:,[0,4,6,8,10,12]]-pad_x)*(width/rw)
+                faces[:,[1,5,7,9,11,13]]=(faces[:,[1,5,7,9,11,13]]-pad_y)*(height/rh)
+                faces[:,2]*=width/rw
+                faces[:,3]*=height/rh
             if faces is None or len(faces)!=1:
                 raise FaceError('Exactly one face must be in the frame.')
             x,y,w,h=map(int,faces[0][:4])

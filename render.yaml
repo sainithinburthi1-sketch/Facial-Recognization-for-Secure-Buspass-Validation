@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: secure-buspass-demo
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 60 'app:create_app()'
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: BUSPASS_SECRET_KEY
+        generateValue: true
+      - key: BUSPASS_DEMO_MODE
+        value: "1"
+      - key: BUSPASS_PUBLIC_DEMO
+        value: "1"
+      - key: BUSPASS_DB
+        value: /tmp/buspass-demo/demo.sqlite3

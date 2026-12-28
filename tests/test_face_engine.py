@@ -43,3 +43,16 @@ def test_validation_only_calibration():
     test=[(.9,True),(.1,True),(.95,False),(.2,False)]
     assert evaluate(test,threshold)['false_match_rate']==.5
     assert evaluate(test,threshold)['false_nonmatch_rate']==.5
+
+
+def test_manifest_rejects_subject_and_image_leakage(tmp_path):
+    from evaluate_faces import read_pairs
+    for name in ('a','b','c','d'): (tmp_path/name).write_bytes(name.encode())
+    p=tmp_path/'pairs.csv'
+    header='split,left,right,same,left_subject,right_subject\n'
+    p.write_text(header+'validation,a,b,1,person1,person1\ntest,c,d,0,person1,person2\n')
+    with pytest.raises(ValueError,match='Subject leakage'): list(read_pairs(p))
+    p.write_text(header+'validation,a,a,1,person1,person1\n')
+    with pytest.raises(ValueError,match='Identical capture'): list(read_pairs(p))
+    p.write_text(header+'validation,a,b,1,person1,person1\ntest,c,d,0,person2,person3\n')
+    assert len(list(read_pairs(p)))==2

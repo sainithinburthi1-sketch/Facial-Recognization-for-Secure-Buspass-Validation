@@ -82,3 +82,5 @@ desktop.ini
 *.onnx
 *.pem
 *.key
+/private_models/
+/private/

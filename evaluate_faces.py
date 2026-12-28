@@ -1,12 +1,13 @@
 """Offline threshold calibration on consented validation/test pairs; never retains images.
 
-CSV fields: split (validation/test), left, right (local paths), same (1/0).
-Prepare disjoint people/capture sessions in the two splits outside this tool.
+CSV fields: split, left, right, same, left_subject, right_subject.
+Use pseudonymous subject IDs and distinct real captures, with explicit consent.
 """
 import argparse
 import base64
 import csv
 import json
+import hashlib
 from pathlib import Path
 from cryptography.fernet import Fernet
 from face_engine import FaceEngine,FaceError
@@ -35,6 +36,34 @@ def calibrate(rows,target):
     return min(feasible)[1]
 
 
+def read_pairs(manifest):
+    # Reject mislabeled pairs, split leakage and duplicate captures before inference.
+    # Identity labels/capture consent remain the curator's responsibility.
+    people={}; images={}; pairs=set()
+    with manifest.open(newline='',encoding='utf-8') as source:
+        for row in csv.DictReader(source):
+            split=row['split']; same=row['same']
+            a=row['left_subject'].strip(); b=row['right_subject'].strip()
+            if split not in ('validation','test') or same not in ('0','1') or not a or not b or (a==b)!=(same=='1'):
+                raise ValueError('Invalid split, subject ID or pair label.')
+            paths=[(manifest.parent/row[k]).resolve() for k in ('left','right')]
+            hashes=[]
+            for subject,path in zip((a,b),paths):
+                if people.setdefault(subject,split)!=split:
+                    raise ValueError('Subject leakage across validation and test.')
+                if not path.is_file() or path.stat().st_size>1_500_000:
+                    raise ValueError('Manifest has a missing or oversized image.')
+                digest=hashlib.sha256(path.read_bytes()).hexdigest()
+                if images.setdefault(digest,(subject,split))!=(subject,split):
+                    raise ValueError('Image reused under different subjects or splits.')
+                hashes.append(digest)
+            key=tuple(sorted(hashes))
+            if hashes[0]==hashes[1] or key in pairs:
+                raise ValueError('Identical capture or duplicate pair.')
+            pairs.add(key)
+            yield split,same=='1',paths
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('manifest',type=Path);p.add_argument('--detector',required=True);p.add_argument('--recognizer',required=True)
@@ -44,18 +73,16 @@ def main():
     # Temporary key; no face templates are stored during evaluation.
     f=FaceEngine(a.detector,a.recognizer,Fernet.generate_key(),0.0)
     splits={'validation':[],'test':[]};rejected={'validation':0,'test':0}
-    with a.manifest.open(newline='',encoding='utf-8') as source:
-        for row in csv.DictReader(source):
-            split=row['split'];same=row['same']
-            if split not in splits or same not in ('0','1'):p.error('Invalid split or same value.')
-            try:
-                images=[base64.b64encode((a.manifest.parent/row[key]).read_bytes()).decode() for key in ('left','right')]
-                left,right=map(f.embedding,images)
-                splits[split].append((float(left@right),same=='1'))
-            except (OSError,FaceError):
-                rejected[split]+=1
+    # Materialize/validate manifest before processing any face images.
+    for split,same,paths in list(read_pairs(a.manifest)):
+        try:
+            images=[base64.b64encode(path.read_bytes()).decode() for path in paths]
+            left,right=map(f.embedding,images)
+            splits[split].append((float(left@right),same))
+        except FaceError:
+            rejected[split]+=1
     threshold=calibrate(splits['validation'],a.target_fmr)
-    print(json.dumps({'threshold':threshold,'validation':evaluate(splits['validation'],threshold),'test':evaluate(splits['test'],threshold),'quality_rejected_pairs':rejected,'warning':'Empirical conditional-on-quality metrics only; no PAD, subgroup, or deployment certification. Small samples are not reliable.'},indent=2))
+    print(json.dumps({'threshold':threshold,'validation':evaluate(splits['validation'],threshold),'test':evaluate(splits['test'],threshold),'quality_rejected_pairs':rejected,'model_id':f.model_id,'warning':'Empirical conditional-on-quality metrics only; no PAD, subgroup, or deployment certification. Small samples are not reliable.'},indent=2))
 
 
 if __name__=='__main__':main()

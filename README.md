@@ -49,7 +49,13 @@ Demo pass IDs: `DEMO-101` (prepaid rides), `DEMO-102` (unlimited monthly), `DEMO
 
 The old LBPH gallery, synthetic training data and heuristic anti-spoof claims have been removed. The optional engine uses OpenCV YuNet detection, SFace feature embeddings and cosine similarity. It rejects zero/multiple faces, insufficient image size, blur and poor exposure. Enrolling 3–5 samples creates one encrypted normalized embedding, rather than storing raw images or retraining a global identity model. Images are transient; never enable proxy request-body logging. The model is versioned by its file hashes, and changing a model requires re-enrollment.
 
-Provision appropriate trusted and license-compatible ONNX model files separately (OpenCV Zoo's YuNet face detection and SFace face recognition are the intended interfaces; verify the model licenses and versions before use). **The models are not bundled**. Set these environment variables together:
+Provision appropriate trusted and license-compatible ONNX model files separately. **The models are not bundled**. Review the [YuNet license](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE) and [SFace license](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE), including suitability for your use, then run:
+
+```bash
+python setup_face_models.py --download
+```
+
+This downloads the exact YuNet 2023mar and SFace 2021dec releases from [official OpenCV Zoo weights](https://huggingface.co/opencv/opencv_zoo), verifies their SHA-256 digests against pinned values, and tests inference on blank numerical arrays. Run without `--download` to verify manually provisioned weights in `private_models/`. This verifies compatibility, **not recognition accuracy**. No photos are needed or downloaded. Set these environment variables together after calibrating:
 
 | Variable | Purpose |
 |---|---|
@@ -62,10 +68,10 @@ A blank or partial configuration intentionally disables face endpoints. Invalid 
 
 ### Evaluate before enabling
 
-Create a private CSV with `split,left,right,same` columns; `split` must be `validation` or `test`, `same` is `1` for same identity and `0` otherwise. Paths are relative to the manifest. Use only freely consenting people, with different people across validation/test and separate captures within pairs. Include genuine and non-match pairs, varied lighting, poses, devices, demographics and accessibility needs. Keep the manifest and photos outside the repo. Run:
+Create a private CSV with `split,left,right,same,left_subject,right_subject` columns; `split` must be `validation` or `test`, `same` is `1` for same identity and `0` otherwise. Paths are relative to the manifest. Use pseudonymous subject identifiers. The evaluator rejects duplicate pairs, identical captures, inconsistent labels and subject/image leakage between splits. Use only freely consenting people, with different people across validation/test and separate captures within pairs. Include genuine and non-match pairs, varied lighting, poses, devices, demographics and accessibility needs. Keep the manifest and photos outside the repo. Run:
 
 ```bash
-python evaluate_faces.py private/pairs.csv --detector /path/yunet.onnx --recognizer /path/sface.onnx --target-fmr 0.01
+python evaluate_faces.py private/pairs.csv --detector private_models/face_detection_yunet_2023mar.onnx --recognizer private_models/face_recognition_sface_2021dec.onnx --target-fmr 0.01
 ```
 
 The evaluator selects an empirical threshold **on validation only**, reports false match / non-match rates on the untouched test split, and reports quality-rejected pairs. These are conditional-on-quality metrics (not guarantees); evaluate sample sizes, confidence intervals, acquisition failure, demographics, latency, and separate spoof/replay datasets before any real deployment. No real-data accuracy has been measured by this repository.
@@ -82,7 +88,28 @@ gunicorn --bind 127.0.0.1:8000 --workers 1 --threads 4 'app:create_app()'
 
 `Dockerfile` contains a non-root Gunicorn container and health check. Build with `docker build -t buspass .`; provide a private environment file containing the secret and settings and mount a persistent writable volume at `/var/lib/buspass`. Run behind an HTTPS reverse proxy; do not expose the container's port directly to the public network. Use `docker run --rm -it --env-file /secure/path/buspass.env -v buspass-data:/var/lib/buspass buspass python -m flask --app app create-user ...` to create accounts interactively. Provision optional model files as read-only volumes at configured paths. `/healthz` reports database connectivity without revealing passenger information.
 
-SQLite WAL plus a single write transaction is suitable for a single-host portfolio demo. A multi-bus deployment needs a managed PostgreSQL migration, per-device credentials, monitored queues, backups, load testing, reliability planning, and validated security/privacy controls. No hosting has been configured or publicly deployed by this repository.
+SQLite WAL plus a single write transaction is suitable for a single-host portfolio demo. A multi-bus deployment needs a managed PostgreSQL migration, per-device credentials, monitored queues, backups, load testing, reliability planning, and validated security/privacy controls. An optional public sandbox deployment is described below. It is not an operational multi-bus deployment.
+
+## Deploy a public portfolio sandbox on Render
+
+The included [Render Blueprint](render.yaml) runs the actual Flask/Gunicorn application on a free web service without a separate database or permanent disk. Only fictional demo passes are available. Visitors select **Start demo** instead of signing in; each gets a separate 30-minute sandbox with driver permissions, five fictional records, simulated fares and their own receipts. Staff login, passholder editing, real data entry and biometrics are unavailable. The public sandbox is single-worker, rate-limited, and capped at 100 sessions; inactive/expired sandbox files are removed on later demo starts. Free hosting can sleep or restart, clearing temporary demo data. Never deploy operational records with this blueprint.
+
+1. Sign into [Render](https://dashboard.render.com/), choose **New → Blueprint** and connect this repository.
+2. Select the main branch and review the free service described by `render.yaml`. Render generates the session secret; no password or biometric key is needed.
+3. Deploy and open the actual URL assigned by Render, then verify `/healthz` and the Start demo flow. Do not assume a URL before Render assigns it. See [Render Blueprint docs](https://render.com/docs/infrastructure-as-code).
+
+For a local version of the public sandbox only, additionally set `BUSPASS_PUBLIC_DEMO=1` and `BUSPASS_DEMO_MODE=1`, with a fresh demo.sqlite3 path in an isolated directory, then run `python app.py`. Do not set the public flag for private staff or webcam experiments.
+
+## Browser and model smoke tests
+
+```bash
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium
+python -m pytest -q tests/browser_smoke.py
+python setup_face_models.py --download
+```
+
+CI separates backend unit tests, real Chromium interaction tests, and OpenCV model compatibility checks. The browser tests use temporary fictional databases. No real face accuracy, camera hardware or PAD validation is inferred from these tests.
 
 ## API summary
 
