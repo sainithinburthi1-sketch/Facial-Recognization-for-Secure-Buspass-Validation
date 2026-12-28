@@ -83,6 +83,10 @@
         await Promise.all([faceapi.nets.tinyFaceDetector,faceapi.nets.faceLandmark68TinyNet,
             faceapi.nets.faceRecognitionNet].map(net => net.loadFromUri('/demo-models')));
     }
+    camera.onDisconnect = () => {
+        pause();
+        say('Camera disconnected. Reconnect it and restart.', 'invalid');
+    };
     consent.onchange = () => consent.checked ? update() : forget();
     start.onclick = async () => {
         const current = ++epoch;
@@ -94,7 +98,8 @@
             await loading;
             if (epoch !== current) return;
             say('Allow camera access when prompted.');
-            await camera.startCamera();
+            video.hidden = false;
+            if (!await camera.startCamera()) return;
             if (epoch !== current) { camera.stopCamera(); return; }
             say('Look straight at the camera. Keep only your own face in the frame.');
             clearTimeout(timer);

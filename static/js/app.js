@@ -52,12 +52,45 @@ function controls(){
     $('confirmRide').disabled=!ready||busy||!$('confirmProof').checked;
  if(faceAvailable){
     const comparing = !!selected?.enrolled && !proof;
+    const enrolling = admin && !!enrollment;
+    const active = !!webcam.stream && !cameraPending;
+    $('cameraTitle').textContent = enrolling ? 'Enroll passenger face' : 'Face and motion check';
+    $('comparisonIntro').hidden = enrolling;
+    $('compareFace').hidden = enrolling;
     $('compareConsent').disabled = !comparing || busy;
-    if (admin) $('enrollConsent').disabled = !enrollment || busy;
     const allowed = (comparing && $('compareConsent').checked) ||
-        (admin && enrollment && $('enrollConsent').checked);
-    $('startCamera').disabled = busy || !allowed || !!webcam.stream || cameraPending;
-    $('compareFace').disabled=!selected||!selected.enrolled||!webcam.stream||!$('compareConsent').checked||busy;$('stopCamera').disabled=!webcam.stream;if(admin){$('captureSample').disabled=!enrollment||!webcam.stream||!$('enrollConsent').checked||frames.length>=3||busy;$('saveEnrollment').disabled=!enrollment||frames.length!==3||!$('enrollConsent').checked||busy; $('captureSample').textContent=`Capture sample (${frames.length}/3)`;}} }
+        (enrolling && $('enrollConsent').checked);
+    $('cameraFacing').disabled = busy || active || cameraPending;
+    $('startCamera').disabled = busy || !allowed || active || cameraPending;
+    $('startCamera').textContent = cameraPending ? 'Starting…' : 'Start camera';
+    $('stopCamera').disabled = !active && !cameraPending;
+    $('stopCamera').textContent = cameraPending ? 'Cancel start' : 'Stop camera';
+    $('livePreview').hidden = !active && !cameraPending;
+    $('compareFace').disabled = !comparing || !active || !allowed || busy;
+    if (admin) {
+        $('enrollmentIntro').hidden = $('enrollmentActions').hidden = !enrolling;
+        $('enrollConsent').disabled = !enrolling || busy;
+        $('cancelEnrollment').disabled = busy;
+        $('captureSample').disabled = !enrolling || !active || !allowed || frames.length>=3 || busy;
+        $('resetSamples').disabled = !frames.length || busy;
+        $('saveEnrollment').disabled = !enrolling || !active || frames.length!==3 || !allowed || busy;
+        $('captureSample').textContent = 'Capture sample (' + frames.length + '/3)';
+    }
+ }
+}
+
+function beginEnrollment(p) {
+    if (busy || cameraPending) return;
+    clearSelection();
+    enrollment = p.pass_id;
+    message('enrollSelection',p.name + ' · ' + p.pass_id);
+    message('cameraStatus','Confirm enrollment consent above to enable Start camera.');
+    status('Enrollment selected. Check a pass again before confirming a ride.');
+    controls();
+    $('cameraPanel').scrollIntoView({block:'start'});
+    $('enrollConsent').focus({preventScroll:true});
+}
+
 function stopStaffCamera() {
     if (!faceAvailable) return;
     resetMotion();
@@ -100,7 +133,82 @@ $('confirmRide').addEventListener('click',async()=>{if(!selected||busy||!$('conf
 async function refresh(){try{const [stats,logs]=await Promise.all([api('/api/stats'),api(`/api/logs?limit=50&offset=${logOffset}`)]);const s=stats.data;$('statTotal').textContent=s.total;$('statValid').textContent=s.valid;$('statDuplicate').textContent=s.duplicate;$('statRevenue').textContent=money(s.revenue_paise);const body=$('logRows');body.replaceChildren();for(const l of logs.data){const tr=document.createElement('tr');[new Date(l.timestamp*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}),l.transaction_id.slice(0,12),l.pass_id,l.route,l.status,money(l.fare_paise),l.message].forEach(v=>cell(tr,v));body.append(tr);}if(!logs.data.length)emptyRows(body,7,'No receipts yet.');$('prevLogs').disabled=logOffset===0;$('nextLogs').disabled=logs.data.length<50;$('logPage').textContent=`Page ${Math.floor(logOffset/50)+1}`;message('refreshStatus','');}catch(err){message('refreshStatus',err.message,true);}}
 $('refresh').addEventListener('click',refresh);$('prevLogs').addEventListener('click',()=>{logOffset=Math.max(0,logOffset-50);refresh();});$('nextLogs').addEventListener('click',()=>{logOffset+=50;refresh();});
 
-if(faceAvailable){$('startCamera').addEventListener('click',async()=>{cameraPending=true;controls();try{if (!await webcam.startCamera()) return;message('cameraStatus','Camera ready. Capture only with passenger consent.');}catch(err){message('cameraStatus',`Camera unavailable: ${err.message}`,true);}finally{cameraPending=false;controls();}});$('stopCamera').addEventListener('click',stopStaffCamera);$('compareConsent').addEventListener('change',()=>{if(!$('compareConsent').checked)stopStaffCamera();controls();});
+if (faceAvailable) {
+    webcam.onDisconnect = () => {
+        stopStaffCamera();
+        message('cameraStatus','Camera disconnected. Reconnect and confirm consent to restart.',true);
+    };
+    $('startCamera').addEventListener('click', async () => {
+        if (cameraPending || busy || $('startCamera').disabled) return;
+        cameraPending = true;
+        controls();
+        message('cameraStatus','Allow camera access in your browser. Waiting for live video…');
+        try {
+            if (!await webcam.startCamera($('cameraFacing').value)) return;
+            message('cameraStatus', enrollment ? 'Camera ready. Look straight ahead for the first sample.' :
+                'Camera ready. Select Start motion check.');
+            $('livePreview').scrollIntoView({block:'center'});
+        } catch (err) {
+            message('cameraStatus',err.message,true);
+        } finally {
+            cameraPending = false;
+            controls();
+        }
+    });
+    $('stopCamera').addEventListener('click',stopStaffCamera);
+    function consentChanged(event) {
+        if (!event.target.checked) stopStaffCamera();
+        else message('cameraStatus','Choose a camera and select Start camera.');
+        controls();
+    }
+    $('compareConsent').addEventListener('change',consentChanged);
+    if (admin) {
+        $('enrollConsent').addEventListener('change',consentChanged);
+        $('cancelEnrollment').addEventListener('click', () => {
+            clearSelection();
+            $('directory').scrollIntoView({block:'start'});
+        });
+        $('captureSample').addEventListener('click', () => {
+            try {
+                const frame = webcam.captureFrameBase64();
+                if (frames.includes(frame)) throw new Error('Same image received. Move slightly and try again.');
+                frames.push(frame);
+                message('enrollStatus',frames.length === 3 ? 'Three samples ready. Select Save template.' :
+                    frames.length + ' of 3 captured. Move slightly and look at the camera.');
+            } catch (err) {
+                message('enrollStatus',err.message,true);
+            }
+            controls();
+        });
+        $('resetSamples').addEventListener('click', () => {
+            frames = [];
+            message('enrollStatus','Samples cleared. Capture three new samples.');
+            controls();
+        });
+        $('saveEnrollment').addEventListener('click',async () => {
+            if (busy || !enrollment || frames.length!==3 || !$('enrollConsent').checked) return;
+            busy = true;
+            controls();
+            message('enrollStatus','Checking and saving the face template…');
+            try {
+                const r = await api('/api/enroll_face','POST',{pass_id:enrollment,consent:true,frames});
+                stopStaffCamera();
+                enrollment = null;
+                $('savedEnroll').hidden = true;
+                message('adminMessage',r.message);
+                message('cameraStatus',r.message);
+                await loadHolders();
+            } catch (err) {
+                message('enrollStatus',err.message + ' Capture three new samples to retry.',true);
+                message('cameraStatus','Camera off. Restart to capture new samples.');
+            } finally {
+                frames = [];
+                busy = false;
+                webcam.stopCamera();
+                controls();
+            }
+        });
+    }
     $('compareFace').addEventListener('click', async () => {
         if (!selected?.enrolled || !$('compareConsent').checked || busy || !webcam.stream) return;
         const stream = webcam.stream, passenger = selected;
@@ -181,13 +289,21 @@ async function loadHolders() {
             return loadHolders();
         }
         message('searchStatus', r.data.length + ' shown on this page' + (holderQuery ? ' · Filter applied' : ''));
-        for(const p of r.data){const tr=document.createElement('tr');[p.pass_id,p.name,p.pass_type,p.route,p.expiry_date,`${money(p.balance_paise)} / ${p.rides_left}`,p.status,p.enrolled?'Enrolled':'None'].forEach(v=>cell(tr,v));const actions=cell(tr,'');actions.className='table-actions';button(actions,'Edit',()=>openForm(p));button(actions,'Access',()=>accountMode('passenger',p.pass_id));if(faceAvailable)button(actions,'Enroll',()=>{if(busy)return;clearSelection();status('Enrollment selected. Check a pass again before confirming a ride.');enrollment=p.pass_id;frames=[];$('enrollConsent').checked=false;message('enrollSelection',`${p.name} · ${p.pass_id}`);message('enrollStatus','');controls();$('cameraPanel').scrollIntoView({behavior:'smooth'});});if(p.enrolled)button(actions,'Revoke template',async()=>{if(!confirm('Delete this biometric template?'))return;try{await api(`/api/face/${encodeURIComponent(p.pass_id)}`,'DELETE');message('adminMessage','Template revoked.');clearSelection();await loadHolders();}catch(err){message('adminMessage',err.message,true);}});button(actions,'Delete',async()=>{if(!confirm(`Delete ${p.pass_id} and its stored face template? Historical receipts remain.`))return;try{await api(`/api/passholders/${p.id}`,'DELETE');message('adminMessage','Pass deleted.');clearSelection();await loadHolders();}catch(err){message('adminMessage',err.message,true);}});body.append(tr);}if(!r.data.length)emptyRows(body,9,holderQuery?'No matching passholders.':'No passholders.');$('prevHolders').disabled=holderOffset===0;$('nextHolders').disabled=!r.has_more;$('holderPage').textContent=`Page ${Math.floor(holderOffset/100)+1}`;
+        for(const p of r.data){const tr=document.createElement('tr');[p.pass_id,p.name,p.pass_type,p.route,p.expiry_date,`${money(p.balance_paise)} / ${p.rides_left}`,p.status,p.enrolled?'Enrolled':'None'].forEach(v=>cell(tr,v));const actions=cell(tr,'');actions.className='table-actions';button(actions,'Edit',()=>openForm(p));button(actions,'Access',()=>accountMode('passenger',p.pass_id));if(faceAvailable)button(actions,'Enroll',()=>beginEnrollment(p));if(p.enrolled)button(actions,'Revoke template',async()=>{if(!confirm('Delete this biometric template?'))return;try{await api(`/api/face/${encodeURIComponent(p.pass_id)}`,'DELETE');message('adminMessage','Template revoked.');clearSelection();await loadHolders();}catch(err){message('adminMessage',err.message,true);}});button(actions,'Delete',async()=>{if(!confirm(`Delete ${p.pass_id} and its stored face template? Historical receipts remain.`))return;try{await api(`/api/passholders/${p.id}`,'DELETE');message('adminMessage','Pass deleted.');if(faceAvailable)$('savedEnroll').hidden=true;clearSelection();await loadHolders();}catch(err){message('adminMessage',err.message,true);}});body.append(tr);}if(!r.data.length)emptyRows(body,9,holderQuery?'No matching passholders.':'No passholders.');$('prevHolders').disabled=holderOffset===0;$('nextHolders').disabled=!r.has_more;$('holderPage').textContent=`Page ${Math.floor(holderOffset/100)+1}`;
     } catch (err) {
         if (current === holderRequest) message('searchStatus',err.message,true);
     }
 }
 function openForm(p=null){editing=p;const form=$('passForm');form.reset();form.hidden=false;$('formTitle').textContent=p?'Edit passholder':'Add new passenger';$('regName').value=p?.name??'';$('regPassId').value=p?.pass_id??'';$('regPassId').disabled=!!p;$('regType').value=p?.pass_type??'Standard Pass';$('regRoute').value=p?.route??'All Routes';$('regExpiry').value=p?.expiry_date??'';$('regBalance').value=(p?.balance_paise??0)/100;$('regRides').value=p?.rides_left??0;$('regStatus').value=p?.status??'ACTIVE';message('formMessage','');$('regName').focus();}
-if(admin){$('newPass').addEventListener('click',()=>openForm());$('cancelPass').addEventListener('click',()=>{$('passForm').hidden=true;editing=null;});$('prevHolders').addEventListener('click',()=>{holderOffset=Math.max(0,holderOffset-100);loadHolders();});$('nextHolders').addEventListener('click',()=>{holderOffset+=100;loadHolders();});$('passForm').addEventListener('submit',async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;const p={name:$('regName').value,pass_id:$('regPassId').value,pass_type:$('regType').value,route:$('regRoute').value,expiry_date:$('regExpiry').value,balance_paise:Math.round(Number($('regBalance').value)*100),rides_left:Number($('regRides').value),status:$('regStatus').value};if(editing)p.version=editing.version;try{const saved=await api(editing?`/api/passholders/${editing.id}`:'/api/passholders',editing?'PUT':'POST',p);$('passForm').hidden=true;editing=null;message('adminMessage','Pass saved. ID: '+saved.data.pass_id+'. Choose Access to set a passenger password.');clearSelection();await loadHolders();}catch(err){message('formMessage',err.message,true);}finally{btn.disabled=false;}});if(faceAvailable){$('enrollConsent').addEventListener('change',()=>{if(!$('enrollConsent').checked)stopStaffCamera();controls();});$('captureSample').addEventListener('click',()=>{try{frames.push(webcam.captureFrameBase64());message('enrollStatus',`${frames.length} of 3 samples captured. Move slightly before the next capture.`);}catch(err){message('enrollStatus',err.message,true);}controls();});$('resetSamples').addEventListener('click',()=>{frames=[];message('enrollStatus','Samples cleared.');controls();});$('saveEnrollment').addEventListener('click',async()=>{if(busy||!enrollment||frames.length!==3||!$('enrollConsent').checked)return;busy=true;controls();try{const r=await api('/api/enroll_face','POST',{pass_id:enrollment,consent:true,frames});message('enrollStatus',r.message);enrollment=null;message('enrollSelection','No passholder selected.');$('enrollConsent').checked=false;await loadHolders();}catch(err){message('enrollStatus',err.message,true);}finally{frames=[];busy=false;webcam.stopCamera();message('cameraStatus','Camera is off.');controls();}});}}
+if(admin){$('newPass').addEventListener('click',()=>openForm());$('cancelPass').addEventListener('click',()=>{$('passForm').hidden=true;editing=null;});$('prevHolders').addEventListener('click',()=>{holderOffset=Math.max(0,holderOffset-100);loadHolders();});$('nextHolders').addEventListener('click',()=>{holderOffset+=100;loadHolders();});$('passForm').addEventListener('submit',async e=>{e.preventDefault();const btn=e.submitter;btn.disabled=true;const p={name:$('regName').value,pass_id:$('regPassId').value,pass_type:$('regType').value,route:$('regRoute').value,expiry_date:$('regExpiry').value,balance_paise:Math.round(Number($('regBalance').value)*100),rides_left:Number($('regRides').value),status:$('regStatus').value};if(editing)p.version=editing.version;try{const saved=await api(editing?`/api/passholders/${editing.id}`:'/api/passholders',editing?'PUT':'POST',p);$('passForm').hidden=true;editing=null;message('adminMessage','Pass saved. ID: '+saved.data.pass_id+'. Choose Access to set a passenger password.');clearSelection();
+if (faceAvailable) {
+    const button = $('savedEnroll');
+    button.textContent = 'Enroll face · ' + saved.data.pass_id;
+    button.onclick = () => beginEnrollment(saved.data);
+    button.hidden = false;
+    button.scrollIntoView({block:'center'});
+}
+await loadHolders();}catch(err){message('formMessage',err.message,true);}finally{btn.disabled=false;}});}
 window.addEventListener('pagehide',stopStaffCamera);
 refresh();
 if (admin) {

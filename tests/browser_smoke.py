@@ -234,3 +234,57 @@ def test_staff_motion_flow(server,browser):
     expect(page.locator('#compareResult')).to_contain_text('Face and motion matched')
     ride(page)
     expect(page.locator('#validationStatus')).to_contain_text('VALID:')
+
+
+def test_admin_camera_recovery_and_capture(server,browser):
+    page = browser.new_page(viewport={'width':390,'height':844})
+    errors = []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    page.goto(server(motion=True))
+    page.locator('#username').fill('admin')
+    page.locator('#password').fill('test-password-long')
+    page.get_by_role('button', name='Sign in',exact=True).click()
+    page.get_by_role('button', name='Enroll', exact=True).click()
+    expect(page.locator('#compareConsent')).to_be_hidden()
+    start = page.locator('#startCamera')
+    expect(start).to_be_disabled()
+    page.locator('#enrollConsent').check()
+    page.evaluate("""() => {
+        navigator.mediaDevices.getUserMedia = () => new Promise(() => {});
+    }""")
+    start.click()
+    page.locator('#stopCamera').click()
+    expect(page.locator('#enrollConsent')).not_to_be_checked()
+    page.locator('#enrollConsent').check()
+    page.evaluate("""() => {
+        navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('blocked','NotAllowedError'); };
+    }""")
+    start.click()
+    expect(page.locator('#cameraStatus')).to_contain_text('Camera blocked')
+    page.locator('#cameraFacing').select_option('environment')
+    page.evaluate("""() => {
+        navigator.mediaDevices.getUserMedia = async constraints => {
+            window.facing = constraints.video.facingMode.ideal;
+            const c = document.createElement('canvas');
+            c.width=320; c.height=240;
+            const ctx=c.getContext('2d');
+            let i=0;
+            setInterval(()=>{ctx.fillStyle='rgb('+(++i%255)+',50,120)';ctx.fillRect(0,0,320,240);},50);
+            return c.captureStream(15);
+        };
+    }""")
+    start.click()
+    expect(page.locator('#cameraStatus')).to_contain_text('Camera ready')
+    assert page.evaluate('window.facing') == 'environment'
+    assert page.locator('#webcamVideo').evaluate('v=>v.videoWidth') == 320
+    expect(page.locator('#livePreview')).to_be_visible()
+    for i in range(3):
+        page.wait_for_timeout(350)
+        page.locator('#captureSample').click()
+        expect(page.locator('#captureSample')).to_contain_text(f'{i+1}/3')
+    expect(page.locator('#saveEnrollment')).to_be_enabled()
+    page.locator('#stopCamera').click()
+    expect(page.locator('#saveEnrollment')).to_be_disabled()
+    expect(page.locator('#captureSample')).to_contain_text('0/3')
+    expect(page.locator('#livePreview')).to_be_hidden()
+    assert not errors,errors

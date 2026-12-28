@@ -35,9 +35,45 @@
 <button id="localClear" class="btn-secondary" disabled>Clear face data</button>
 <p class="muted small">Cleared on pass change, refresh, sign-out or after 5 minutes. Practice only. Motion checks can miss sophisticated replays. Demo rides are simulated.</p>
 </section>
-{% else %}<section class="glass-card panel" id="cameraPanel"><h2>Face and motion check</h2>{% if presentation %}<p class="muted">Photo and screen replay screening is active.</p>{% endif %}<p class="muted">Enrolled passes require a fresh motion check. With consent, capture each pose within 20 seconds. Frames go to the server for comparison and are discarded. Inspect physical proof and watch for screens or photos. Motion checks can miss replays.</p>
-{% if face_available %}<div class="video-wrapper"><video id="webcamVideo" autoplay playsinline muted></video></div><div class="action-row"><button class="btn-secondary" id="startCamera" disabled>Start camera</button><button class="btn-secondary" id="stopCamera" disabled>Stop camera</button></div><label class="check-label"><input type="checkbox" id="compareConsent"> Passenger consented to this camera comparison.</label><button class="btn-primary" id="compareFace" disabled>Start motion check</button><p id="cameraStatus" class="muted" role="status">Check an enrolled pass or select Enroll, then confirm consent to enable the camera.</p><div id="compareResult" class="result-banner banner-ready" role="status" hidden></div>
-{% if user.role == 'admin' %}<hr><h3>Enroll or replace a face template</h3><p class="muted small">Select a registered passholder below, obtain explicit consent and capture three clear images with slightly varied poses. The encrypted template replaces any old template.</p><p id="enrollSelection" class="muted">No passholder selected.</p><label class="check-label"><input type="checkbox" id="enrollConsent"> Passenger consented to biometric enrollment and can revoke it.</label><div class="action-row"><button class="btn-secondary" id="captureSample" disabled>Capture sample (0/3)</button><button class="btn-primary" id="saveEnrollment" disabled>Save template</button><button class="btn-secondary" id="resetSamples">Reset</button></div><p id="enrollStatus" role="status" class="muted"></p>{% endif %}
+{% else %}<section class="glass-card panel" id="cameraPanel"><h2 id="cameraTitle">Face and motion check</h2>
+{% if face_available %}
+<div id="comparisonIntro" class="stack">
+  <p class="muted">Check an enrolled pass for a ride. Capture each pose within 20 seconds. Inspect physical proof and watch for screens or photos. Motion checks can miss replays.</p>
+  <label class="check-label"><input type="checkbox" id="compareConsent" disabled> Passenger consented to this camera comparison.</label>
+</div>
+{% if user.role == 'admin' %}
+<div id="enrollmentIntro" class="stack" hidden>
+  <strong id="enrollSelection"></strong>
+  <p class="muted">Take three live samples in good light. We save an encrypted face template and discard the images. No video recording is kept. Saving replaces any previous template.</p>
+  <label class="check-label"><input type="checkbox" id="enrollConsent" disabled> Passenger consented to face enrollment and can revoke it.</label>
+</div>
+{% endif %}
+<div class="action-row">
+  <label for="cameraFacing">Camera</label>
+  <select class="form-control" id="cameraFacing">
+    <option value="user">Front / default</option><option value="environment">Rear if available</option>
+  </select>
+</div>
+<div class="action-row">
+  <button class="btn-primary" id="startCamera" disabled>Start camera</button>
+  <button class="btn-secondary" id="stopCamera" disabled>Stop camera</button>
+</div>
+<p id="cameraStatus" class="muted" role="status">Check an enrolled pass{% if user.role == 'admin' %} or choose Enroll beside a passenger{% endif %}, then confirm consent.</p>
+<div class="video-wrapper" id="livePreview" hidden><video id="webcamVideo" autoplay playsinline muted></video></div>
+{% if user.role == 'admin' %}
+<div class="stack" id="enrollmentActions" hidden>
+  <p id="enrollStatus" role="status" class="muted"></p>
+  <div class="action-row">
+    <button class="btn-primary" id="captureSample" disabled>Capture sample (0/3)</button>
+    <button class="btn-secondary" id="resetSamples" disabled>Reset</button>
+    <button class="btn-primary" id="saveEnrollment" disabled>Save template</button>
+    <button class="btn-secondary" id="cancelEnrollment">Cancel enrollment</button>
+  </div>
+</div>
+{% endif %}
+<button class="btn-primary" id="compareFace" disabled>Start motion check</button>
+<div id="compareResult" class="result-banner banner-ready" role="status" hidden></div>
+{% if presentation %}<p class="muted small">Photo and screen replay screening is active.</p>{% endif %}
 {% else %}<p class="notice">Face comparison is disabled until approved model files, an encryption key and a calibrated threshold are configured. Only unenrolled passes can be confirmed manually.</p>{% endif %}
 </section>{% endif %}</div>
 {% if user.role == 'admin' %}<section class="glass-card panel table-panel" id="directory"><div class="section-header"><h2>Passholder management</h2><button class="btn-primary" id="newPass">New passholder</button></div>
@@ -50,7 +86,7 @@
   </div>
   <span class="muted" id="searchStatus" role="status"></span>
 </form>
-<form id="passForm" class="pass-form" hidden><h3 id="formTitle">Register passholder</h3><div class="form-grid"><div class="form-group"><label for="regName">Name</label><input id="regName" class="form-control" required maxlength="100"></div><div class="form-group"><label for="regPassId">Pass ID (optional on creation)</label><input id="regPassId" class="form-control" maxlength="32"></div><div class="form-group"><label for="regType">Pass type</label><select id="regType" class="form-control">{% for item in pass_types %}<option>{{ item }}</option>{% endfor %}</select></div><div class="form-group"><label for="regRoute">Authorized route</label><select id="regRoute" class="form-control"><option>All Routes</option>{% for item in routes %}<option>{{ item }}</option>{% endfor %}</select></div><div class="form-group"><label for="regExpiry">Expiry date</label><input id="regExpiry" class="form-control" type="date" required></div><div class="form-group"><label for="regBalance">Balance (₹)</label><input id="regBalance" class="form-control" type="number" min="0" max="1000000" step="0.01" required value="0"></div><div class="form-group"><label for="regRides">Prepaid rides</label><input id="regRides" class="form-control" type="number" min="0" max="100000" step="1" required value="0"></div><div class="form-group"><label for="regStatus">Status</label><select id="regStatus" class="form-control">{% for item in statuses %}<option>{{ item }}</option>{% endfor %}</select></div></div><div class="action-row"><button class="btn-primary" type="submit">Save pass</button><button id="cancelPass" class="btn-secondary" type="button">Cancel</button></div><p id="formMessage" role="status"></p></form><div class="table-wrapper"><table class="data-table"><thead><tr><th>Pass ID</th><th>Name</th><th>Type</th><th>Route</th><th>Expiry</th><th>Balance / rides</th><th>Status</th><th>Template</th><th>Actions</th></tr></thead><tbody id="holderRows"></tbody></table></div><div class="action-row pagination"><button id="prevHolders" class="btn-secondary">Previous</button><span id="holderPage"></span><button id="nextHolders" class="btn-secondary">Next</button></div><p id="adminMessage" role="status"></p></section>{% endif %}
+<form id="passForm" class="pass-form" hidden><h3 id="formTitle">Register passholder</h3><div class="form-grid"><div class="form-group"><label for="regName">Name</label><input id="regName" class="form-control" required maxlength="100"></div><div class="form-group"><label for="regPassId">Pass ID (optional on creation)</label><input id="regPassId" class="form-control" maxlength="32"></div><div class="form-group"><label for="regType">Pass type</label><select id="regType" class="form-control">{% for item in pass_types %}<option>{{ item }}</option>{% endfor %}</select></div><div class="form-group"><label for="regRoute">Authorized route</label><select id="regRoute" class="form-control"><option>All Routes</option>{% for item in routes %}<option>{{ item }}</option>{% endfor %}</select></div><div class="form-group"><label for="regExpiry">Expiry date</label><input id="regExpiry" class="form-control" type="date" required></div><div class="form-group"><label for="regBalance">Balance (₹)</label><input id="regBalance" class="form-control" type="number" min="0" max="1000000" step="0.01" required value="0"></div><div class="form-group"><label for="regRides">Prepaid rides</label><input id="regRides" class="form-control" type="number" min="0" max="100000" step="1" required value="0"></div><div class="form-group"><label for="regStatus">Status</label><select id="regStatus" class="form-control">{% for item in statuses %}<option>{{ item }}</option>{% endfor %}</select></div></div><div class="action-row"><button class="btn-primary" type="submit">Save pass</button><button id="cancelPass" class="btn-secondary" type="button">Cancel</button></div><p id="formMessage" role="status"></p></form><div class="table-wrapper"><table class="data-table"><thead><tr><th>Pass ID</th><th>Name</th><th>Type</th><th>Route</th><th>Expiry</th><th>Balance / rides</th><th>Status</th><th>Template</th><th>Actions</th></tr></thead><tbody id="holderRows"></tbody></table></div><div class="action-row pagination"><button id="prevHolders" class="btn-secondary">Previous</button><span id="holderPage"></span><button id="nextHolders" class="btn-secondary">Next</button></div><p id="adminMessage" role="status"></p>{% if face_available %}<button id="savedEnroll" class="btn-secondary" hidden>Enroll saved passenger</button>{% endif %}</section>{% endif %}
 {% if user.role == 'admin' %}{% include 'accounts.html' %}{% endif %}
 <section class="glass-card panel table-panel" id="receipts"><div class="section-header"><h2>Validation receipts</h2><button id="refresh" class="btn-secondary">Refresh</button></div><div class="table-wrapper"><table class="data-table"><thead><tr><th>Time (IST)</th><th>Transaction</th><th>Pass ID</th><th>Route</th><th>Status</th><th>Fare</th><th>Notes</th></tr></thead><tbody id="logRows"></tbody></table></div><p id="refreshStatus" role="status" class="muted"></p><div class="action-row pagination"><button id="prevLogs" class="btn-secondary">Previous</button><span id="logPage"></span><button id="nextLogs" class="btn-secondary">Next</button></div></section>
 </main><script src="{{ url_for('static',filename='js/webcam.js') }}" defer></script><script src="{{ url_for('static',filename='js/app.js') }}" defer></script>{% if public_demo %}<script src="/static/js/local-face.js" defer></script>{% endif %}</body></html>
