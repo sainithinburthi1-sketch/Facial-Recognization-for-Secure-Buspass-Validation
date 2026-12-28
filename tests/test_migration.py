@@ -23,10 +23,16 @@ def test_migration(tmp_path):
             expiry_date=(db.today()+timedelta(days=1)).isoformat(),status='ACTIVE',balance_paise=500,rides_left=0),op['id'])
         db.save_template(source,'TEST-123',bytes(range(256)),'mock',op['id'])
         request=str(uuid.uuid4())
-        receipt=db.validate_ride(source,'TEST-123',op,request)
+        with pytest.raises(ValueError,match='motion check'):
+            db.validate_ride(source,'TEST-123',op,request)
+        assert db.holder(source,'TEST-123')['balance_paise']==500
+        receipt=db.validate_ride(source,'TEST-123',op,request,
+            check_motion=lambda template: template == bytes(range(256)))
         assert migrate(source,target)['validation_logs']==1
         assert db.get_template(target,'TEST-123')['template']==bytes(range(256))
         assert db.validate_ride(target,'TEST-123',op,request)['transaction_id']==receipt['transaction_id']
+        with pytest.raises(ValueError,match='motion check'):
+            db.validate_ride(target,'TEST-123',op,str(uuid.uuid4()))
         assert db.holder(target,'TEST-123')['balance_paise']==250
         db.create_user(target,'newdriver','!','driver','Route 101')
         assert db.get_user(target,username='newdriver')['id']==2
