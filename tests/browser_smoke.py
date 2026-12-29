@@ -240,6 +240,7 @@ def test_staff_motion_flow(server,browser):
     page.evaluate("""() => {
         WebcamController.prototype.startCamera = async function(){ this.stream = {getTracks:()=>[]}; return true; };
         WebcamController.prototype.hasFrame = () => true;
+        WebcamController.prototype.frameNumber = () => performance.now();
         WebcamController.prototype.snapshot = () => document.createElement('canvas');
     }""")
     simulate_pose_input(page)
@@ -316,7 +317,29 @@ def test_admin_camera_recovery_and_capture(server,browser):
     expect(save).to_be_disabled()
     expect(save).to_be_enabled(timeout=25000)
     assert page.evaluate('sent === 6 && observed >= 14')
+    expect(page.locator('#livePreview')).to_be_hidden()
+    assert page.evaluate('webcam.stream === null')
+    expect(start).to_be_disabled()
     save.click()
     expect(page.locator('#cameraStatus')).to_contain_text('Encrypted face template stored')
     expect(page.locator('#livePreview')).to_be_hidden()
     assert not errors,errors
+
+
+def test_frozen_camera_cannot_complete_hold(browser):
+    from pathlib import Path
+    page = browser.new_page()
+    page.add_script_tag(path=str(Path.cwd() / 'static/js/webcam.js'))
+    result = page.evaluate('''async () => {
+        let frame = 1, checks = 0;
+        const camera = {
+            hasFrame: () => true, frameNumber: () => frame,
+            snapshot: () => document.createElement('canvas')
+        };
+        PoseGuide.inspect = async () => { checks++; return ''; };
+        const capture = await PoseGuide.wait(camera, 'center', () => true, hint => {
+            if (hint.includes('Waiting')) frame++;
+        });
+        return [!!capture, frame, checks];
+    }''')
+    assert result == [True, 2, 2]

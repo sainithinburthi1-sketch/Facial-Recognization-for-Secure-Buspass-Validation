@@ -60,8 +60,9 @@ function controls(){
     $('compareConsent').disabled = !comparing || busy;
     const allowed = (comparing && $('compareConsent').checked) ||
         (enrolling && $('enrollConsent').checked);
-    $('cameraFacing').disabled = busy || active || cameraPending;
-    $('startCamera').disabled = busy || !allowed || active || cameraPending;
+    const awaitingSave = enrolling && !!registration?.proof;
+    $('cameraFacing').disabled = busy || active || cameraPending || awaitingSave;
+    $('startCamera').disabled = busy || !allowed || active || cameraPending || awaitingSave;
     $('startCamera').textContent = cameraPending ? 'Starting…' : 'Start camera';
     $('stopCamera').disabled = !active && !cameraPending;
     $('stopCamera').textContent = cameraPending ? 'Cancel start' : 'Stop camera';
@@ -74,7 +75,7 @@ function controls(){
         $('cancelEnrollment').disabled = busy;
         $('captureSample').disabled = !enrolling || !active || !allowed || !!registration?.proof || !!autoCheck || busy;
         $('resetSamples').disabled = (!registration && !autoCheck) || busy;
-        $('saveEnrollment').disabled = !enrolling || !active || !allowed || !registration?.proof || busy;
+        $('saveEnrollment').disabled = !awaitingSave || !allowed || busy;
         $('captureSample').textContent = registration?.proof ? 'Check passed' :
             autoCheck ? 'Auto capture running…' : 'Start enrollment check';
     }
@@ -190,7 +191,9 @@ if (faceAvailable) {
         $('captureSample').addEventListener('click', () => runAutoCheck(true));
         $('resetSamples').addEventListener('click',() => {
             resetRegistration();
-            message('enrollStatus','Check cleared. Select Start enrollment check.');
+            if (!webcam.stream) message('cameraStatus','Camera off. Select Start camera to retry.');
+            message('enrollStatus',webcam.stream ? 'Check cleared. Select Start enrollment check.' :
+                'Check cleared. Select Start camera.');
             controls();
         });
         $('saveEnrollment').addEventListener('click',async () => {
@@ -259,6 +262,8 @@ async function runAutoCheck(enrolling) {
             if (!current()) return;
             if (!frame) throw new Error('Pose timed out.');
             const image = webcam.captureFrameBase64(frame);
+            // The server enforces its own pose deadline on receipt, before inference.
+            timeout(30000);
             show('Checking pose ' + step.step + ' of ' + step.total + '…');
             step = await api(endpoint + (enrolling ? '/capture' : '/compare'),'POST',
                 {...base,token:step.token,image});
@@ -270,6 +275,8 @@ async function runAutoCheck(enrolling) {
         cancelAuto();
         if (enrolling) {
             registration = step;
+            webcam.stopCamera();
+            message('cameraStatus','Camera off. Waiting for staff review.');
             show('All six poses passed. Inspect physical proof and select Save template within 45 seconds.');
             registrationTimer = setTimeout(() => {
                 stopStaffCamera();

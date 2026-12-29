@@ -89,6 +89,14 @@ class WebcamController {
             v.readyState >= 2 && v.videoWidth && v.videoHeight);
     }
 
+    frameNumber() {
+        // Some browsers don't expose playback counters for MediaStreams.
+        const quality = this.video.getVideoPlaybackQuality?.();
+        return quality?.totalVideoFrames
+            ? quality.totalVideoFrames - quality.droppedVideoFrames
+            : this.video.currentTime;
+    }
+
     stopCamera() {
         this.cancelStart?.abort();
         this.cancelStart = null;
@@ -166,12 +174,15 @@ class PoseGuide {
         const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
         // Let the passenger read the instruction, then look for consecutive matches.
         await delay(650);
-        let held = false;
+        let held = false, lastFrame = null;
         while (valid()) {
             if (!camera.hasFrame()) {
                 held = false;
                 feedback('Waiting for live video…');
+            } else if (camera.frameNumber() === lastFrame) {
+                feedback('Waiting for a new camera frame…');
             } else {
+                lastFrame = camera.frameNumber();
                 const canvas = camera.snapshot();
                 const hint = await this.inspect(canvas,prompt);
                 if (!valid()) return null;
