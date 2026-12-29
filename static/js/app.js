@@ -32,10 +32,10 @@ const poseInstructions = {
     'tilt-left': 'Look forward and tilt your left ear toward your left shoulder.',
     'tilt-right': 'Look forward and tilt your right ear toward your right shoulder.'
 };
-let motionStep = null, proof = null, motionTimer;
+let autoCheck = null, guideLoad, proof = null, motionTimer;
 function resetMotion() {
     clearTimeout(motionTimer);
-    proof = motionStep = null;
+    proof = null;
     if (faceAvailable) {
         $('compareFace').textContent = 'Start motion check';
         $('compareResult').hidden = true;
@@ -66,16 +66,17 @@ function controls(){
     $('stopCamera').disabled = !active && !cameraPending;
     $('stopCamera').textContent = cameraPending ? 'Cancel start' : 'Stop camera';
     $('livePreview').hidden = !active && !cameraPending;
-    $('compareFace').disabled = !comparing || !active || !allowed || busy;
+    $('compareFace').textContent = autoCheck ? 'Auto capture running…' : 'Start motion check';
+    $('compareFace').disabled = !!autoCheck || !comparing || !active || !allowed || busy;
     if (admin) {
         $('enrollmentIntro').hidden = $('enrollmentActions').hidden = !enrolling;
         $('enrollConsent').disabled = !enrolling || busy;
         $('cancelEnrollment').disabled = busy;
-        $('captureSample').disabled = !enrolling || !active || !allowed || !!registration?.proof || busy;
-        $('resetSamples').disabled = !registration || busy;
+        $('captureSample').disabled = !enrolling || !active || !allowed || !!registration?.proof || !!autoCheck || busy;
+        $('resetSamples').disabled = (!registration && !autoCheck) || busy;
         $('saveEnrollment').disabled = !enrolling || !active || !allowed || !registration?.proof || busy;
         $('captureSample').textContent = registration?.proof ? 'Check passed' :
-            registration ? 'Capture pose ' + registration.step + ' of ' + registration.total : 'Start enrollment check';
+            autoCheck ? 'Auto capture running…' : 'Start enrollment check';
     }
  }
 }
@@ -97,7 +98,13 @@ function discardRegistration(step) {
     if (token) api('/api/enroll_face/cancel','POST',{token}).catch(() => {});
 }
 
+function cancelAuto() {
+    if (autoCheck) clearTimeout(autoCheck.timer);
+    autoCheck = null;
+}
+
 function resetRegistration() {
+    cancelAuto();
     clearTimeout(registrationTimer);
     discardRegistration(registration);
     registration = null;
@@ -180,42 +187,7 @@ if (faceAvailable) {
             clearSelection();
             $('directory').scrollIntoView({block:'start'});
         });
-        $('captureSample').addEventListener('click', async () => {
-            if (busy || !enrollment || !webcam.stream || registration?.proof || !$('enrollConsent').checked) return;
-            const stream = webcam.stream, passenger = enrollment;
-            busy = true;
-            clearTimeout(registrationTimer);
-            controls();
-            try {
-                const body = {pass_id:passenger, consent:true};
-                if (registration) {
-                    body.token = registration.token;
-                    body.image = webcam.captureFrameBase64();
-                }
-                message('enrollStatus',registration ? 'Checking pose and face…' : 'Starting check…');
-                const next = await api(registration ? '/api/enroll_face/capture' : '/api/enroll_face/start','POST',body);
-                if (webcam.stream !== stream || passenger !== enrollment || document.hidden) {
-                    discardRegistration(next);
-                    return;
-                }
-                registration = next;
-                message('enrollStatus',next.proof ?
-                    'All six poses passed. Verify the passenger’s physical proof and select Save template within 45 seconds.' :
-                    poseInstructions[next.prompt] + ' Hold for a second, then capture within 20 seconds.');
-                registrationTimer = setTimeout(() => {
-                    stopStaffCamera();
-                    message('enrollStatus','Check expired. Confirm consent and restart.',true);
-                }, (next.expires_in || 20)*1000);
-            } catch (err) {
-                if (webcam.stream === stream) {
-                    resetRegistration();
-                    message('enrollStatus',err.message + ' Select Start enrollment check to retry.',true);
-                }
-            } finally {
-                busy = false;
-                controls();
-            }
-        });
+        $('captureSample').addEventListener('click', () => runAutoCheck(true));
         $('resetSamples').addEventListener('click',() => {
             resetRegistration();
             message('enrollStatus','Check cleared. Select Start enrollment check.');
@@ -247,52 +219,84 @@ if (faceAvailable) {
             }
         });
     }
-    $('compareFace').addEventListener('click', async () => {
-        if (!selected?.enrolled || !$('compareConsent').checked || busy || !webcam.stream) return;
-        const stream = webcam.stream, passenger = selected;
-        busy = true;
-        controls();
-        clearTimeout(motionTimer);
-        try {
-            const body = {pass_id:passenger.pass_id, consent:true};
-            if (motionStep) {
-                body.token = motionStep.token;
-                body.image = webcam.captureFrameBase64();
-            }
-            motionMessage('Checking…');
-            const result = await api(motionStep ? '/api/face/compare' : '/api/face/start','POST',body);
-            if (webcam.stream !== stream || passenger !== selected || document.hidden) return;
-            if (result.proof) {
-                stopStaffCamera();
-                proof = result.proof;
-                $('confirmProof').checked = false;
-                const note = 'Face and motion matched. Inspect physical proof and confirm within 45 seconds.';
-                motionMessage(note);
-                status(note, 'valid');
-                motionTimer = setTimeout(() => {
-                    resetMotion();
-                    $('confirmProof').checked = false;
-                    status('Motion check expired. Start again.', 'invalid');
-                    controls();
-                }, result.expires_in*1000);
-                return;
-            }
-            motionStep = result;
-            $('compareFace').textContent = 'Capture pose ' + result.step + ' of ' + result.total;
-            motionMessage(poseInstructions[result.prompt] + ' Hold for a second, then capture.');
-            motionTimer = setTimeout(() => {
-                stopStaffCamera();
-                motionMessage('Time expired. Confirm consent and start again.', true);
-            }, 20000);
-        } catch(err) {
-            if (webcam.stream !== stream) return;
-            resetMotion();
-            motionMessage(err.message + ' Start a new motion check.', true);
-        } finally {
-            busy=false;
-            controls();
+    $('compareFace').addEventListener('click', () => runAutoCheck(false));
+}
+
+async function runAutoCheck(enrolling) {
+    const passenger = enrolling ? enrollment : selected?.pass_id;
+    const consent = $(enrolling ? 'enrollConsent' : 'compareConsent');
+    if (!passenger || busy || autoCheck || !consent.checked || !webcam.stream || document.hidden) return;
+    const run = autoCheck = {stream:webcam.stream};
+    const current = () => autoCheck === run && webcam.stream === run.stream && consent.checked &&
+        !document.hidden && passenger === (enrolling ? enrollment : selected?.pass_id);
+    const show = (text,error=false) => enrolling ? message('enrollStatus',text,error) : motionMessage(text,error);
+    const endpoint = enrolling ? '/api/enroll_face' : '/api/face';
+    const base = {pass_id:passenger,consent:true};
+    function timeout(ms) {
+        clearTimeout(run.timer);
+        run.timer = setTimeout(() => {
+            if (!current()) return;
+            stopStaffCamera();
+            show('Time expired. Confirm consent and restart the camera.',true);
+        }, ms);
+    }
+    controls();
+    show('Loading automatic pose guidance…');
+    try {
+        timeout(45000);
+        guideLoad ??= PoseGuide.load(document.body.dataset.base + '/demo-models')
+            .catch(err => { guideLoad = null; throw err; });
+        await guideLoad;
+        if (!current()) return;
+        show('Starting automatic capture…');
+        let step = await api(endpoint + '/start','POST',base);
+        while (current() && !step.proof) {
+            if (enrolling) registration = step;
+            timeout(20000);
+            const label = 'Pose ' + step.step + ' of ' + step.total + ' · ' + poseInstructions[step.prompt];
+            show(label + ' Hold still for automatic capture.');
+            const frame = await PoseGuide.wait(webcam,step.prompt,current,hint => show(label + ' ' + hint));
+            if (!current()) return;
+            if (!frame) throw new Error('Pose timed out.');
+            const image = webcam.captureFrameBase64(frame);
+            show('Checking pose ' + step.step + ' of ' + step.total + '…');
+            step = await api(endpoint + (enrolling ? '/capture' : '/compare'),'POST',
+                {...base,token:step.token,image});
         }
-    });
+        if (!current()) {
+            if (enrolling) discardRegistration(step);
+            return;
+        }
+        cancelAuto();
+        if (enrolling) {
+            registration = step;
+            show('All six poses passed. Inspect physical proof and select Save template within 45 seconds.');
+            registrationTimer = setTimeout(() => {
+                stopStaffCamera();
+                show('Check expired. Confirm consent and restart.',true);
+            }, step.expires_in*1000);
+        } else {
+            stopStaffCamera();
+            proof = step.proof;
+            $('confirmProof').checked = false;
+            const note = 'Face and motion matched. Inspect physical proof and confirm within 45 seconds.';
+            show(note);
+            status(note,'valid');
+            motionTimer = setTimeout(() => {
+                resetMotion();
+                $('confirmProof').checked = false;
+                status('Motion check expired. Start again.', 'invalid');
+                controls();
+            },step.expires_in*1000);
+        }
+    } catch(err) {
+        if (!current()) return;
+        cancelAuto();
+        if (enrolling) resetRegistration();
+        show(err.message + ' Restart the check to retry.',true);
+    } finally {
+        controls();
+    }
 }
 
 let holderQuery = '', holderRequest = 0;

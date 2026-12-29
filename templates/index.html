@@ -26,7 +26,7 @@
 {% if public_demo %}
 <section class="glass-card panel" id="localFace">
 <h2>Face recognition</h2>
-<p class="muted" id="faceGuide">Check DEMO-101 or DEMO-102 first. Then save a reference and follow the randomized motion prompts.</p>
+<p class="muted" id="faceGuide">Check DEMO-101 or DEMO-102 first. Save a reference, start the check and hold each pose for automatic capture.</p>
 <video id="localVideo" playsinline muted autoplay hidden></video>
 <label class="check-label"><input type="checkbox" id="localConsent" disabled> I agree to use my own face for this optional test. Images and face data stay in this tab.</label>
 <div class="action-row"><button id="localStart" class="btn-primary" disabled>Start camera</button><button id="localStop" class="btn-secondary" disabled>Stop camera</button></div>
@@ -38,13 +38,13 @@
 {% else %}<section class="glass-card panel" id="cameraPanel"><h2 id="cameraTitle">Face and motion check</h2>
 {% if face_available %}
 <div id="comparisonIntro" class="stack">
-  <p class="muted">Check an enrolled pass for a ride. Capture each pose within 20 seconds. Inspect physical proof and watch for screens or photos. Motion checks can miss replays.</p>
+  <p class="muted">Check an enrolled pass for a ride. Start the check once. Hold each requested pose for automatic capture within 20 seconds. Inspect physical proof and watch for screens or photos. Motion checks can miss replays.</p>
   <label class="check-label"><input type="checkbox" id="compareConsent" disabled> Passenger consented to this camera comparison.</label>
 </div>
 {% if user.role == 'admin' %}
 <div id="enrollmentIntro" class="stack" hidden>
   <strong id="enrollSelection"></strong>
-  <p class="muted">Check physical proof, then follow six live prompts in good light. Watch for screens and photos. Each pose is checked before you can save. We save an encrypted face template and discard the images. No video recording is kept. Saving replaces any previous template.</p>
+  <p class="muted">Check physical proof, then follow six live prompts in good light. Watch for screens and photos. Start the check once. Each pose is captured automatically when held steady and checked before saving. We save an encrypted face template and discard the images. No video recording is kept. Saving replaces any previous template.</p>
   <label class="check-label"><input type="checkbox" id="enrollConsent" disabled> Passenger consented to face enrollment and can revoke it.</label>
 </div>
 {% endif %}
@@ -62,7 +62,7 @@
 <div class="video-wrapper" id="livePreview" hidden><video id="webcamVideo" autoplay playsinline muted></video></div>
 {% if user.role == 'admin' %}
 <div class="stack" id="enrollmentActions" hidden>
-  <p id="enrollStatus" role="status" class="muted"></p>
+  <p id="enrollStatus" role="status" class="result-banner banner-ready"></p>
   <div class="action-row">
     <button class="btn-primary" id="captureSample" disabled>Start enrollment check</button>
     <button class="btn-secondary" id="resetSamples" disabled>Reset check</button>

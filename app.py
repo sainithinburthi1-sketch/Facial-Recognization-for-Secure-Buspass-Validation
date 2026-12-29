@@ -223,7 +223,8 @@ def create_app(test_config=None):
     def browser_model(name):
         from browser_models import ASSETS, DIRECTORY, install
         from flask import send_from_directory
-        if not public or name not in ASSETS:
+        if name not in ASSETS or (not public and
+                (not engine.available or name.startswith('face_recognition_model'))):
             return fail('Not found.',404)
         try:
             install()

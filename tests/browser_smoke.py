@@ -205,6 +205,29 @@ def test_admin_login_opens_registration(server,browser):
     expect(page.locator('#adminMessage')).to_contain_text(page.locator('#holderRows td').first.inner_text())
 
 
+def simulate_pose_input(page):
+    # Only replace vision outputs. Exercise the real scheduler, server nonce
+    # exchange, six pose transitions and final confirmation controls.
+    page.evaluate("""() => {
+        window.sent = 0;
+        window.observed = 0;
+        PoseGuide.load = async () => {};
+        PoseGuide.inspect = async (canvas, prompt) => {
+            window.observed++;
+            if (window.observed < 3) return 'Adjust your pose.';
+            const sign = prompt.endsWith('left') ? 1 : -1;
+            const yaw = ['left','right'].includes(prompt) ? .23 * sign : 0;
+            const roll = prompt.startsWith('tilt') ? .32 * sign : 0;
+            window.testFrame = [window.sent + 1, yaw, roll].join(',');
+            return '';
+        };
+        WebcamController.prototype.captureFrameBase64 = () => {
+            window.sent++;
+            return window.testFrame;
+        };
+    }""")
+
+
 def test_staff_motion_flow(server,browser):
     page = browser.new_page()
     page.goto(server(motion=True))
@@ -216,22 +239,18 @@ def test_staff_motion_flow(server,browser):
     expect(page.locator('#confirmProof')).to_be_disabled()
     page.evaluate("""() => {
         WebcamController.prototype.startCamera = async function(){ this.stream = {getTracks:()=>[]}; return true; };
-        WebcamController.prototype.captureFrameBase64 = () => window.testFrame;
+        WebcamController.prototype.hasFrame = () => true;
+        WebcamController.prototype.snapshot = () => document.createElement('canvas');
     }""")
+    simulate_pose_input(page)
     page.locator('#compareConsent').check()
     page.locator('#startCamera').click()
     page.locator('#compareFace').click()
-    for step in range(1,7):
-        expect(page.locator('#compareFace')).to_have_text(f'Capture pose {step} of 6')
-        prompt = page.locator('#compareResult').inner_text()
-        sign = 1 if 'left' in prompt else -1
-        yaw = sign*.22 if 'Turn' in prompt else 0
-        roll = sign*.32 if 'tilt' in prompt else 0
-        page.evaluate('frame => window.testFrame = frame', f'{step},{yaw},{roll}')
-        expect(page.locator('#confirmRide')).to_be_disabled()
-        page.wait_for_timeout(650)
-        page.locator('#compareFace').click()
-    expect(page.locator('#compareResult')).to_contain_text('Face and motion matched')
+    expect(page.locator('#compareResult')).to_contain_text('Pose 1 of 6')
+    expect(page.locator('#confirmRide')).to_be_disabled()
+    expect(page.locator('#compareResult')).to_contain_text('Face and motion matched', timeout=25000)
+    assert page.evaluate('sent === 6 && observed >= 14')
+    expect(page.locator('#confirmRide')).to_be_disabled()
     ride(page)
     expect(page.locator('#validationStatus')).to_contain_text('VALID:')
 
@@ -279,29 +298,24 @@ def test_admin_camera_recovery_and_capture(server,browser):
     assert page.locator('#webcamVideo').evaluate('v=>v.videoWidth') == 320
     expect(page.locator('#livePreview')).to_be_visible()
     assert page.evaluate("webcam.captureFrameBase64().startsWith('data:image/jpeg;base64,')")
-    page.evaluate('WebcamController.prototype.captureFrameBase64 = () => window.testFrame')
+    simulate_pose_input(page)
     capture = page.locator('#captureSample')
     save = page.locator('#saveEnrollment')
     capture.click()
-    expect(capture).to_have_text('Capture pose 1 of 6')
+    expect(page.locator('#enrollStatus')).to_contain_text('Pose 1 of 6')
     page.locator('#stopCamera').click()
+    page.wait_for_timeout(1100)
+    assert page.evaluate('sent') == 0
     expect(save).to_be_disabled()
     expect(capture).to_have_text('Start enrollment check')
     expect(page.locator('#livePreview')).to_be_hidden()
     page.locator('#enrollConsent').check()
     start.click()
     capture.click()
-    for step in range(1,7):
-        expect(capture).to_have_text(f'Capture pose {step} of 6')
-        prompt = page.locator('#enrollStatus').inner_text()
-        sign = 1 if 'left' in prompt else -1
-        yaw = sign*.22 if 'Turn' in prompt else 0
-        roll = sign*.32 if 'tilt' in prompt else 0
-        page.evaluate('frame => window.testFrame = frame', f'{step},{yaw},{roll}')
-        expect(save).to_be_disabled()
-        page.wait_for_timeout(700)
-        capture.click()
-    expect(save).to_be_enabled()
+    expect(page.locator('#enrollStatus')).to_contain_text('Pose 1 of 6')
+    expect(save).to_be_disabled()
+    expect(save).to_be_enabled(timeout=25000)
+    assert page.evaluate('sent === 6 && observed >= 14')
     save.click()
     expect(page.locator('#cameraStatus')).to_contain_text('Encrypted face template stored')
     expect(page.locator('#livePreview')).to_be_hidden()

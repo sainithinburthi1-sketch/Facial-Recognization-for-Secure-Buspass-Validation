@@ -97,13 +97,17 @@ class WebcamController {
         if (this.video) this.video.srcObject = null;
     }
 
-    captureFrameBase64() {
+    snapshot() {
         if (!this.hasFrame()) throw new Error('No live image. Wait for the preview or restart the camera.');
         const scale = Math.min(1, 960 / Math.max(this.video.videoWidth, this.video.videoHeight));
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(this.video.videoWidth * scale);
         canvas.height = Math.round(this.video.videoHeight * scale);
         canvas.getContext('2d').drawImage(this.video, 0, 0, canvas.width, canvas.height);
+        return canvas;
+    }
+
+    captureFrameBase64(canvas = this.snapshot()) {
         const frame = canvas.toDataURL('image/jpeg', 0.8);
         canvas.width = canvas.height = 0;
         if (!frame.startsWith('data:image/jpeg;base64,')) throw new Error('Capture failed. Restart the camera.');
@@ -111,3 +115,73 @@ class WebcamController {
     }
 }
 window.WebcamController = WebcamController;
+
+// Local pose guidance only. The staff server still checks the captured pixels.
+class PoseGuide {
+    static async load(base, descriptors = false) {
+        if (!window.faceapi) {
+            await new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = base + '/face-api.js';
+                script.onload = resolve;
+                script.onerror = () => reject(new Error('Camera guide unavailable. Retry the check.'));
+                document.head.append(script);
+            });
+        }
+        await faceapi.tf.setBackend('cpu');
+        await faceapi.tf.ready();
+        const nets = [faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68TinyNet];
+        if (descriptors) nets.push(faceapi.nets.faceRecognitionNet);
+        await Promise.all(nets.map(net => net.loadFromUri(base)));
+    }
+
+    static matches(face, prompt) {
+        const points = face.landmarks.positions;
+        const eye = (a,b) => ({x:(points[a].x+points[b].x)/2, y:(points[a].y+points[b].y)/2});
+        const a = eye(36,39), b = eye(42,45), nose = points[30];
+        const dx = b.x-a.x, dy = b.y-a.y;
+        if (dx < 10) return false;
+        const roll = dy/dx;
+        const yaw = ((nose.x-(a.x+b.x)/2)*dx+(nose.y-(a.y+b.y)/2)*dy)/(dx*dx+dy*dy);
+        if (!Number.isFinite(yaw) || Math.abs(yaw)>.75 || Math.abs(roll)>.65) return false;
+        if (prompt==='center') return Math.abs(yaw)<=.10 && Math.abs(roll)<=.12;
+        if (prompt==='left' || prompt==='right')
+            return Math.abs(roll)<=.16 && (prompt==='left'?yaw:-yaw)>=.16;
+        return Math.abs(yaw)<=.14 && (prompt==='tilt-left'?roll:-roll)>=.24;
+    }
+
+    static async inspect(canvas, prompt) {
+        const faces = await faceapi.detectAllFaces(canvas,
+            new faceapi.TinyFaceDetectorOptions({inputSize:224, scoreThreshold:0.5}))
+            .withFaceLandmarks(true);
+        if (faces.length !== 1) return 'Keep exactly one face in view.';
+        const {width,height} = faces[0].detection.box;
+        if (Math.min(width,height) < 100) return 'Move a little closer.';
+        return this.matches(faces[0], prompt) ? '' : 'Adjust your pose.';
+    }
+
+    static async wait(camera, prompt, current, feedback) {
+        const deadline = performance.now()+20000;
+        const valid = () => current() && !document.hidden && performance.now()<deadline;
+        const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+        // Let the passenger read the instruction, then look for consecutive matches.
+        await delay(650);
+        let held = false;
+        while (valid()) {
+            if (!camera.hasFrame()) {
+                held = false;
+                feedback('Waiting for live video…');
+            } else {
+                const canvas = camera.snapshot();
+                const hint = await this.inspect(canvas,prompt);
+                if (!valid()) return null;
+                if (!hint && held) return canvas;
+                canvas.width = canvas.height = 0;
+                held = !hint;
+                feedback(hint || 'Hold still…');
+            }
+            await delay(350);
+        }
+        return null;
+    }
+}
